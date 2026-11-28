@@ -1,0 +1,176 @@
+"""
+Train the tiny voxel GPT.
+
+    python -m voxelgpt.train --size 16 --steps 3000
+
+Every `--eval_every` steps it measures the loss on held-out cubes the model never
+trains on, logs both numbers to runs/<name>/log.csv, redraws loss.png, and saves
+a checkpoint. Watch the two curves: when train keeps falling but val stops or
+rises, the model has started memorizing (overfitting).
+"""
+
+import argparse
+import csv
+import math
+import os
+import time
+
+import numpy as np
+import torch
+
+from .blocks import VOCAB_SIZE
+from .common import BOS, MODEL_VOCAB, pick_device
+from .model import GPT, GPTConfig
+from .ordering import flatten
+
+
+def load_sequences(path, split, order):
+    """Load cubes and flatten each into a token sequence with BOS in front."""
+    vols = np.load(path)[split]
+    seqs = np.stack([flatten(v, order) for v in vols]).astype(np.int64)
+    bos = np.full((len(seqs), 1), BOS, dtype=np.int64)
+    return torch.from_numpy(np.concatenate([bos, seqs], axis=1))
+
+
+def get_batch(seqs, batch_size, device):
+    """Pick random cubes. x is the sequence, y is the same sequence shifted by one:
+    at every position the target is simply 'the next block'."""
+    ix = torch.randint(len(seqs), (batch_size,))
+    s = seqs[ix]
+    return s[:, :-1].to(device), s[:, 1:].to(device)
+
+
+def unigram_loss(seqs):
+    """The loss of a 'model' that knows only how common each block is and
+    nothing about where blocks go. Our GPT has to beat this to have learned
+    anything about structure."""
+    counts = torch.bincount(seqs[:, 1:].reshape(-1), minlength=VOCAB_SIZE).float()
+    p = counts / counts.sum()
+    p = p[p > 0]
+    return float(-(p * p.log()).sum())
+
+
+@torch.no_grad()
+def estimate_loss(model, seqs, batch_size, device, batches=10):
+    model.eval()
+    losses = [model(*get_batch(seqs, batch_size, device))[1].item() for _ in range(batches)]
+    model.train()
+    return sum(losses) / len(losses)
+
+
+def lr_at(step, max_steps, max_lr, warmup):
+    """Warm up for a few steps, then glide down a cosine curve to 10% of max.
+    Big steps early would wreck the random starting weights; small steps late
+    let the model settle into a good spot."""
+    if step < warmup:
+        return max_lr * (step + 1) / warmup
+    progress = (step - warmup) / max(1, max_steps - warmup)
+    return max_lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * progress)))
+
+
+def plot(log_rows, baseline, path):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    steps = [r["step"] for r in log_rows]
+    fig, ax = plt.subplots(figsize=(7, 4))
+    ax.plot(steps, [r["train_loss"] for r in log_rows], label="train")
+    ax.plot(steps, [r["val_loss"] for r in log_rows], label="val (unseen cubes)")
+    ax.axhline(baseline, color="gray", ls="--", lw=1, label="block-frequency baseline")
+    ax.set_xlabel("step")
+    ax.set_ylabel("loss (cross-entropy, nats per block)")
+    ax.set_title("Voxel GPT loss curve")
+    ax.legend()
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--size", type=int, default=16)
+    ap.add_argument("--data", default=None, help="defaults to data/terrain_<size>.npz")
+    ap.add_argument("--order", default="layers", choices=["layers", "columns", "rows"])
+    ap.add_argument("--steps", type=int, default=3000)
+    ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--warmup", type=int, default=100)
+    ap.add_argument("--n_layer", type=int, default=4)
+    ap.add_argument("--n_head", type=int, default=4)
+    ap.add_argument("--n_embd", type=int, default=128)
+    ap.add_argument("--dropout", type=float, default=0.0)
+    ap.add_argument("--eval_every", type=int, default=100)
+    ap.add_argument("--name", default=None, help="run name, defaults to <order>_<size>")
+    ap.add_argument("--device", default=None)
+    ap.add_argument("--seed", type=int, default=1337)
+    args = ap.parse_args()
+
+    torch.manual_seed(args.seed)
+    device = args.device or pick_device()
+    data = args.data or f"data/terrain_{args.size}.npz"
+    name = args.name or f"{args.order}_{args.size}"
+    out = os.path.join("runs", name)
+    os.makedirs(out, exist_ok=True)
+
+    train = load_sequences(data, "train", args.order)
+    val = load_sequences(data, "val", args.order)
+    seq_len = train.shape[1] - 1
+    baseline = unigram_loss(train)
+
+    cfg = GPTConfig(
+        vocab_size=MODEL_VOCAB,
+        block_size=seq_len,
+        n_layer=args.n_layer,
+        n_head=args.n_head,
+        n_embd=args.n_embd,
+        dropout=args.dropout,
+    )
+    model = GPT(cfg).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1)
+
+    tokens_per_step = args.batch * seq_len
+    print(f"device={device}  params={model.num_params():,}  order={args.order}")
+    print(f"{len(train)} train cubes x {seq_len} tokens = {train.numel():,} tokens")
+    print(f"{tokens_per_step:,} tokens per step; one pass over the data is "
+          f"{len(train) * seq_len / tokens_per_step:.0f} steps")
+    print(f"loss of a random guess:          {math.log(VOCAB_SIZE):.3f}")
+    print(f"loss of block-frequency baseline: {baseline:.3f}\n")
+
+    rows, t0 = [], time.time()
+    for step in range(args.steps + 1):
+        if step % args.eval_every == 0 or step == args.steps:
+            tr = estimate_loss(model, train, args.batch, device)
+            va = estimate_loss(model, val, args.batch, device)
+            rows.append({"step": step, "train_loss": tr, "val_loss": va,
+                         "lr": lr_at(step, args.steps, args.lr, args.warmup),
+                         "seconds": round(time.time() - t0, 1)})
+            print(f"step {step:5d}  train {tr:.4f}  val {va:.4f}  "
+                  f"({time.time() - t0:.0f}s)")
+            with open(os.path.join(out, "log.csv"), "w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=list(rows[0]))
+                w.writeheader()
+                w.writerows(rows)
+            plot(rows, baseline, os.path.join(out, "loss.png"))
+            torch.save({"model": model.state_dict(), "cfg": cfg.__dict__,
+                        "order": args.order, "size": args.size, "step": step},
+                       os.path.join(out, "ckpt.pt"))
+        if step == args.steps:
+            break
+
+        for g in opt.param_groups:
+            g["lr"] = lr_at(step, args.steps, args.lr, args.warmup)
+        x, y = get_batch(train, args.batch, device)
+        _, loss = model(x, y)
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # guard against spikes
+        opt.step()
+
+    print(f"\nDone. Loss curve: {out}/loss.png   Checkpoint: {out}/ckpt.pt")
+
+
+if __name__ == "__main__":
+    main()

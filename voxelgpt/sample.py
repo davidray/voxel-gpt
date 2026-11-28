@@ -1,0 +1,116 @@
+"""
+Generate new terrain from a trained model, look at it, and score it.
+
+    python -m voxelgpt.sample runs/layers_16 --n 8 --temperature 1.0
+
+Writes into the run folder:
+  samples_t1.0.npy    the raw volumes
+  samples_t1.0.png    a picture of them, next to real cubes for comparison
+  minecraft/          a datapack you can drop into a Minecraft world (see README)
+"""
+
+import argparse
+import json
+import os
+
+import numpy as np
+import torch
+
+from .blocks import BLOCKS, ID, MINECRAFT_NAMES
+from .common import BOS, pick_device
+from .model import GPT, GPTConfig
+from .ordering import unflatten
+from .render import save_grid
+
+SOLID = [ID[b] for b in ("bedrock", "stone", "dirt", "grass", "sand", "gravel",
+                         "coal_ore", "iron_ore")]
+
+
+def physics_report(vols):
+    """Simple automatic checks for 'believable ground'.
+
+    floating: solid ground blocks with air directly underneath (should be ~0).
+    buried grass: grass with a solid block on top (grass only grows in the open).
+    upside-down: dirt or grass sitting directly under stone.
+    These aren't perfect, but they turn "looks right" into numbers you can compare.
+    """
+    v = np.asarray(vols)
+    below, above = v[:, :, :-1, :], v[:, :, 1:, :]
+    solid_above = np.isin(above, SOLID)
+    floating = (solid_above & (below == ID["air"])).sum() / max(1, solid_above.sum())
+    grass = below == ID["grass"]
+    buried = (grass & solid_above).sum() / max(1, grass.sum())
+    soil = np.isin(below, [ID["dirt"], ID["grass"]])
+    upside = (soil & (above == ID["stone"])).sum() / max(1, soil.sum())
+    return {"floating": floating, "buried_grass": buried, "upside_down": upside}
+
+
+def write_datapack(vols, folder):
+    """Turn each volume into a Minecraft function: a list of /setblock commands.
+
+    In game: put the folder in <world>/datapacks/, run /reload, then stand
+    somewhere open and run  /function voxelgpt:sample_0
+    The build appears just in front of you (+2 blocks on x).
+    """
+    fn_dir = os.path.join(folder, "data", "voxelgpt", "function")
+    os.makedirs(fn_dir, exist_ok=True)
+    # Older Minecraft (before 1.21) looks in "functions"; write both to be safe.
+    old_dir = os.path.join(folder, "data", "voxelgpt", "functions")
+    os.makedirs(old_dir, exist_ok=True)
+    with open(os.path.join(folder, "pack.mcmeta"), "w") as f:
+        json.dump({"pack": {"pack_format": 48, "description": "voxel-gpt samples"}}, f)
+    for i, vol in enumerate(vols):
+        s = vol.shape[0]
+        lines = [f"fill ~2 ~ ~ ~{s + 1} ~{s - 1} ~{s - 1} minecraft:air"]
+        for x, y, z in zip(*np.nonzero(vol != ID["air"])):
+            block = MINECRAFT_NAMES[BLOCKS[vol[x, y, z]]]
+            lines.append(f"setblock ~{x + 2} ~{y} ~{z} {block}")
+        for d in (fn_dir, old_dir):
+            with open(os.path.join(d, f"sample_{i}.mcfunction"), "w") as f:
+                f.write("\n".join(lines) + "\n")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("run", help="run folder, e.g. runs/layers_16")
+    ap.add_argument("--n", type=int, default=8)
+    ap.add_argument("--temperature", type=float, default=1.0)
+    ap.add_argument("--top_k", type=int, default=None)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--device", default=None)
+    args = ap.parse_args()
+
+    torch.manual_seed(args.seed)
+    device = args.device or pick_device()
+    ckpt = torch.load(os.path.join(args.run, "ckpt.pt"), map_location=device)
+    model = GPT(GPTConfig(**ckpt["cfg"])).to(device).eval()
+    model.load_state_dict(ckpt["model"])
+    size, order = ckpt["size"], ckpt["order"]
+    print(f"Loaded step {ckpt['step']} ({order}, {size}^3). Sampling {args.n} volumes...")
+
+    start = torch.full((args.n, 1), BOS, dtype=torch.long, device=device)
+    seqs = model.generate(start, size ** 3 + 1, args.temperature, args.top_k)
+    seqs = seqs[:, 1:].cpu().numpy()  # drop the BOS token
+    seqs = np.minimum(seqs, len(BLOCKS) - 1)  # BOS can't really appear, but be safe
+    vols = np.stack([unflatten(s, size, order) for s in seqs]).astype(np.uint8)
+
+    tag = f"t{args.temperature}"
+    np.save(os.path.join(args.run, f"samples_{tag}.npy"), vols)
+
+    real = np.load(f"data/terrain_{size}.npz")["val"][: args.n]
+    pics = list(vols) + list(real)
+    titles = [f"sample {i}" for i in range(len(vols))] + [f"real {i}" for i in range(len(real))]
+    png = os.path.join(args.run, f"samples_{tag}.png")
+    save_grid(pics, png, titles)
+
+    write_datapack(vols, os.path.join(args.run, "minecraft"))
+
+    print(f"\nSaved {png}\n")
+    print(f"{'check':14s} {'samples':>8s} {'real':>8s}")
+    rs, rr = physics_report(vols), physics_report(real)
+    for k in rs:
+        print(f"{k:14s} {rs[k]:8.2%} {rr[k]:8.2%}")
+
+
+if __name__ == "__main__":
+    main()
