@@ -88,6 +88,47 @@ Give each run its own `--name` so they don't overwrite each other.
 | `voxelgpt/train.py` | The training loop, loss logging and plotting |
 | `voxelgpt/sample.py` | Generates new terrain, scores it, exports to Minecraft |
 | `voxelgpt/render.py` | Draws cubes as images |
+| `voxelgpt/buildings.py` | Milestone 2: gathers buildings, splits, augments, labels |
+| `voxelgpt/blockmap.py` | Sorts real Minecraft blocks (names and old numeric ids) into our 32 tokens |
+| `voxelgpt/nbt.py` | Reads Minecraft's binary NBT format |
+| `voxelgpt/vanilla.py` | Extracts village buildings from your Minecraft jar |
+| `voxelgpt/craftassist.py` | Downloads and safely loads the CraftAssist houses |
+| `voxelgpt/castlegen.py` | Generates labeled medieval buildings, with damage |
+
+## Milestone 2: buildings
+
+The vocabulary now has 32 block types (`blocks.py`): the 12 terrain blocks plus
+building materials like planks, glass, stairs, doors and torches. Old terrain
+data and checkpoints still work, because the new ids were added at the end.
+
+```bash
+# 1. Gather ~2,000 buildings from three sources into data/buildings_16.npz (~5 s)
+python -m voxelgpt.buildings --size 16
+
+#    Look at some generated ones, with their labels
+python -m voxelgpt.castlegen --n 12 --out castles.png
+
+# 2. Train on them (same model and loop as terrain)
+python -m voxelgpt.train --size 16 --data data/buildings_16.npz --coarse --order columns \
+    --steps 3000 --name buildings_coarse_columns
+
+# 3. Sample. Stairs and doors get their facing guessed back for Minecraft.
+python -m voxelgpt.sample runs/buildings_coarse_columns --temperature 0.8
+```
+
+| Source | What | How many fit 16³ | License |
+|---|---|---|---|
+| `craftassist.py` | Houses built by crowdworkers for Facebook's CraftAssist project (2019), with per-block part labels | ~840 of 2,050 | Research release; code MIT, data license unstated. Downloaded locally, never re-hosted |
+| `vanilla.py` | Minecraft's own village houses (plains, taiga, snowy, desert, savanna, plus abandoned versions) and trail ruins, read from your game jar | ~180 | Mojang's. Local use only: stays in `data/` (git-ignored) |
+| `castlegen.py` | Our generator: cottages, houses, towers, walls, with exact {type, style, floors, roof, damage} | as many as you ask for (default 1,000) | Ours |
+
+Skipped on purpose: schematic sites like Planet Minecraft (each build belongs to its
+author, no license to train on, and scraping is against their terms) and scraped
+schematic dumps with no license.
+
+Every building gets labels in `data/buildings_16.jsonl` (and `meta_train`/`meta_val`
+in the .npz): source, type, style, damage, plus estimates of floors, roof material
+and roof shape for real builds. Milestone 3 conditions on these.
 
 ## Where the data comes from
 
