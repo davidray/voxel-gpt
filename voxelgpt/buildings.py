@@ -147,8 +147,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--size", type=int, default=16)
     ap.add_argument("--sources", default="craftassist,vanilla,procedural")
-    ap.add_argument("--procedural", type=int, default=1500,
-                    help="how many generated buildings to add")
+    ap.add_argument("--procedural", type=int, default=1000,
+                    help="how many generated buildings to add (about as many as the "
+                         "real ones, so real builds still make up half the data)")
     ap.add_argument("--jar", default=None, help="Minecraft jar (found automatically)")
     ap.add_argument("--val_frac", type=float, default=0.08)
     ap.add_argument("--no_augment", action="store_true")

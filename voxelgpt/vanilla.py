@@ -35,7 +35,8 @@ DEFAULT_GLOBS = [
 # Pieces that are buildings. Skipped: farms, animal pens, lamp posts ("accessory"),
 # streets, wells/meeting points: not what we want the model to learn.
 SKIP_WORDS = ("farm", "animal_pen", "accessory", "meeting_point", "street", "decor",
-              "road", "terminator", "town_center", "villager", "animals")
+              "road", "terminator", "town_center", "villager", "animals", "common", "decays",
+              "plate")
 
 TYPE_WORDS = [  # filename fragment -> coarse building type
     ("small_house", "cottage"), ("medium_house", "house"), ("big_house", "house"),
