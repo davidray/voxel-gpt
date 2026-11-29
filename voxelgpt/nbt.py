@@ -43,7 +43,8 @@ def _payload(f, tag):
     if tag == 10:                                                               # compound
         out = {}
         while (t := _read(f, "b")) != 0:
-            out[_string(f)] = _payload(f, t)
+            key = _string(f)  # NOT out[_string(f)] = ...: Python evaluates the
+            out[key] = _payload(f, t)  # right-hand side first, reading out of order
         return out
     if tag == 11: return [_read(f, "i") for _ in range(_read(f, "i"))]          # int array
     if tag == 12: return [_read(f, "q") for _ in range(_read(f, "i"))]          # long array
