@@ -60,7 +60,8 @@ def structure_to_volume(tree):
     """Parsed .nbt structure -> [x, y, z] uint8 volume in our vocabulary."""
     sx, sy, sz = tree["size"]
     palette = tree["palette"] if "palette" in tree else tree["palettes"][0]
-    lut = np.array([from_name(p["Name"]) for p in palette], dtype=np.uint8)
+    # Older game versions call the block name "Name"; 26.x calls it "id".
+    lut = np.array([from_name(p.get("Name") or p.get("id")) for p in palette], dtype=np.uint8)
     vol = np.zeros((sx, sy, sz), dtype=np.uint8)
     for b in tree["blocks"]:
         x, y, z = b["pos"]
