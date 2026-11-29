@@ -52,7 +52,7 @@ python -m voxelgpt.sample runs/layers_8
 
 `sample.py` writes a datapack to `runs/<run>/minecraft/`.
 
-1. Copy that folder into your world's `datapacks` folder and rename it
+1. Requires Minecraft Java 1.21.9 or newer. Copy that folder into your world's `datapacks` folder and rename it
    `voxelgpt` (on a Mac, worlds live in
    `~/Library/Application Support/minecraft/saves/<world>/datapacks/`).
 2. In the world (cheats on), run `/reload`.

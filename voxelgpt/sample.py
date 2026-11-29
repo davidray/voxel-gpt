@@ -57,12 +57,10 @@ def write_datapack(vols, folder):
     # Older Minecraft (before 1.21) looks in "functions"; write both to be safe.
     old_dir = os.path.join(folder, "data", "voxelgpt", "functions")
     os.makedirs(old_dir, exist_ok=True)
-    # Minecraft checks a pack's format number against the game version. 1.21.9
-    # switched to min_format/max_format; the older fields keep 1.21-1.21.8 working.
+    # Minecraft checks a pack's format number against the game version.
+    # This range works on 1.21.9 and newer (including 26.x).
     meta = {"pack": {
         "description": "voxel-gpt samples",
-        "pack_format": 48,
-        "supported_formats": {"min_inclusive": 48, "max_inclusive": 81},
         "min_format": 82,
         "max_format": 200,
     }}
