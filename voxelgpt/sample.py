@@ -17,6 +17,7 @@ import numpy as np
 import torch
 
 from .blocks import BLOCKS, ID, MINECRAFT_NAMES
+from .coarse import n_sketch_tokens, sketch_to_volume
 from .common import BOS, pick_device
 from .model import GPT, GPTConfig
 from .ordering import unflatten
@@ -93,20 +94,31 @@ def main():
     model = GPT(GPTConfig(**ckpt["cfg"])).to(device).eval()
     model.load_state_dict(ckpt["model"])
     size, order = ckpt["size"], ckpt["order"]
-    print(f"Loaded step {ckpt['step']} ({order}, {size}^3). Sampling {args.n} volumes...")
+    coarse = ckpt.get("coarse", False)
+    n_sketch = n_sketch_tokens(size) if coarse else 0
+    print(f"Loaded step {ckpt['step']} ({order}{' + sketch' if coarse else ''}, {size}^3). "
+          f"Sampling {args.n} volumes...")
 
     start = torch.full((args.n, 1), BOS, dtype=torch.long, device=device)
-    seqs = model.generate(start, size ** 3 + 1, args.temperature, args.top_k)
+    seqs = model.generate(start, 1 + n_sketch + size ** 3, args.temperature, args.top_k)
     seqs = seqs[:, 1:].cpu().numpy()  # drop the BOS token
     seqs = np.minimum(seqs, len(BLOCKS) - 1)  # BOS can't really appear, but be safe
+    sketches, seqs = seqs[:, :n_sketch], seqs[:, n_sketch:]
     vols = np.stack([unflatten(s, size, order) for s in seqs]).astype(np.uint8)
 
     tag = f"t{args.temperature}"
     np.save(os.path.join(args.run, f"samples_{tag}.npy"), vols)
 
     real = np.load(f"data/terrain_{size}.npz")["val"][: args.n]
-    pics = list(vols) + list(real)
-    titles = [f"sample {i}" for i in range(len(vols))] + [f"real {i}" for i in range(len(real))]
+    if coarse:
+        # Show each sketch the model drew right next to the cube it then built.
+        pics, titles = [], []
+        for i, (sk, vol) in enumerate(zip(sketches, vols)):
+            pics += [sketch_to_volume(sk, size).astype(np.uint8), vol]
+            titles += [f"sketch {i}", f"sample {i}"]
+    else:
+        pics = list(vols) + list(real)
+        titles = [f"sample {i}" for i in range(len(vols))] + [f"real {i}" for i in range(len(real))]
     png = os.path.join(args.run, f"samples_{tag}.png")
     save_grid(pics, png, titles)
 

@@ -66,6 +66,9 @@ Each changes one thing. Compare the loss curves (`runs/*/loss.png`) and samples.
 | Try | Command | Question it answers |
 |---|---|---|
 | Sequence order | `--order columns`, `--order rows` | Does the order we read 3D space in change how fast it learns? |
+| Tiled order | `--order tiled_columns_rows` | Visit 4×4×4 tiles in one order and fill each tile in another |
+| Sketch first | `--coarse --order columns` | Draw a 4×4×4 rough sketch, then the details (see `coarse.py`) |
+| Compare runs | `python -m voxelgpt.compare layers_16 columns_16` | Overlay loss curves from several runs |
 | Temperature | `sample.py --temperature 0.3 / 1.0 / 1.5` | Safe and boring vs. varied and messy |
 | Bigger model | `--n_layer 6 --n_embd 192` | Does more capacity help, or just overfit? |
 | Less data | `data.py --worlds 20` | When does val loss start rising (overfitting)? |

@@ -51,6 +51,17 @@ model can in principle learn any of them. The question is which one it learns
 *fastest and best*. That's an experiment you can run: train each with
 `--order` and compare the loss curves.
 
+Two more families of orders, added after the first experiment:
+
+- **Tiled** (`tiled_<outer>_<inner>`): cut the cube into 4×4×4 tiles, visit the
+  tiles in one order, and fill each tile completely in another. Neighbors inside
+  a tile are close in the sequence in every direction.
+- **Sketch first** (`--coarse`): before any voxel, the model generates 64
+  "sketch" tokens, one per 4×4×4 tile, saying what that tile mostly is. Then it
+  fills in the voxels with the whole sketch in view. It plans the big picture
+  before the details. Losses are reported per voxel and include the sketch
+  tokens, because the model had to invent the sketch too.
+
 Also note what the model has to learn about position. Token #300 in the layers
 order is always the voxel at height y=1, x=2, z=12. The position embedding
 (`model.py`, `pos_emb`) is a learned vector for each slot, and over training it

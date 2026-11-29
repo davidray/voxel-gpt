@@ -20,14 +20,20 @@ import torch
 
 from .blocks import VOCAB_SIZE
 from .common import BOS, MODEL_VOCAB, pick_device
+from .coarse import sketch_tokens
 from .model import GPT, GPTConfig
-from .ordering import flatten
+from .ordering import ORDERS, flatten
 
 
-def load_sequences(path, split, order):
-    """Load cubes and flatten each into a token sequence with BOS in front."""
+def load_sequences(path, split, order, coarse=False):
+    """Load cubes and flatten each into a token sequence with BOS in front.
+    With coarse=True, each sequence starts with its 64-token sketch (coarse.py)."""
     vols = np.load(path)[split]
-    seqs = np.stack([flatten(v, order) for v in vols]).astype(np.int64)
+    if coarse:
+        seqs = np.stack([np.concatenate([sketch_tokens(v), flatten(v, order)]) for v in vols])
+    else:
+        seqs = np.stack([flatten(v, order) for v in vols])
+    seqs = seqs.astype(np.int64)
     bos = np.full((len(seqs), 1), BOS, dtype=np.int64)
     return torch.from_numpy(np.concatenate([bos, seqs], axis=1))
 
@@ -93,7 +99,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--size", type=int, default=16)
     ap.add_argument("--data", default=None, help="defaults to data/terrain_<size>.npz")
-    ap.add_argument("--order", default="layers", choices=["layers", "columns", "rows"])
+    ap.add_argument("--order", default="layers", choices=ORDERS)
+    ap.add_argument("--coarse", action="store_true",
+                    help="draw a 4x4x4 sketch first, then the voxels (coarse.py)")
     ap.add_argument("--steps", type=int, default=3000)
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -111,14 +119,18 @@ def main():
     torch.manual_seed(args.seed)
     device = args.device or pick_device()
     data = args.data or f"data/terrain_{args.size}.npz"
-    name = args.name or f"{args.order}_{args.size}"
+    name = args.name or f"{'coarse_' if args.coarse else ''}{args.order}_{args.size}"
     out = os.path.join("runs", name)
     os.makedirs(out, exist_ok=True)
 
-    train = load_sequences(data, "train", args.order)
-    val = load_sequences(data, "val", args.order)
+    train = load_sequences(data, "train", args.order, args.coarse)
+    val = load_sequences(data, "val", args.order, args.coarse)
     seq_len = train.shape[1] - 1
     baseline = unigram_loss(train)
+    # Losses are reported per VOXEL so runs stay comparable. With a sketch there
+    # are 64 extra tokens to predict, and their surprise counts too: the model had
+    # to come up with the sketch, so it isn't free information.
+    per_voxel = seq_len / args.size ** 3
 
     cfg = GPTConfig(
         vocab_size=MODEL_VOCAB,
@@ -142,8 +154,8 @@ def main():
     rows, t0 = [], time.time()
     for step in range(args.steps + 1):
         if step % args.eval_every == 0 or step == args.steps:
-            tr = estimate_loss(model, train, args.batch, device)
-            va = estimate_loss(model, val, args.batch, device)
+            tr = estimate_loss(model, train, args.batch, device) * per_voxel
+            va = estimate_loss(model, val, args.batch, device) * per_voxel
             rows.append({"step": step, "train_loss": tr, "val_loss": va,
                          "lr": lr_at(step, args.steps, args.lr, args.warmup),
                          "seconds": round(time.time() - t0, 1)})
@@ -155,7 +167,8 @@ def main():
                 w.writerows(rows)
             plot(rows, baseline, os.path.join(out, "loss.png"))
             torch.save({"model": model.state_dict(), "cfg": cfg.__dict__,
-                        "order": args.order, "size": args.size, "step": step},
+                        "order": args.order, "size": args.size, "step": step,
+                        "coarse": args.coarse},
                        os.path.join(out, "ckpt.pt"))
         if step == args.steps:
             break
