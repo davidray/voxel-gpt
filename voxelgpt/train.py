@@ -168,7 +168,7 @@ def main():
             plot(rows, baseline, os.path.join(out, "loss.png"))
             torch.save({"model": model.state_dict(), "cfg": cfg.__dict__,
                         "order": args.order, "size": args.size, "step": step,
-                        "coarse": args.coarse},
+                        "coarse": args.coarse, "data": data},
                        os.path.join(out, "ckpt.pt"))
         if step == args.steps:
             break

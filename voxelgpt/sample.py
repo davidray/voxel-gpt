@@ -18,7 +18,7 @@ import torch
 
 from .blocks import BLOCKS, ID, MINECRAFT_NAMES
 from .coarse import n_sketch_tokens, sketch_to_volume
-from .common import BOS, pick_device
+from .common import pick_device
 from .model import GPT, GPTConfig
 from .ordering import unflatten
 from .render import save_grid
@@ -46,6 +46,57 @@ def physics_report(vols):
     return {"floating": floating, "buried_grass": buried, "upside_down": upside}
 
 
+def building_report(vols):
+    """Checks for 'believable building'.
+
+    unsupported: solid blocks not connected to the ground through other blocks
+    (they would be hanging in mid-air). Real buildings: ~0.
+    stairs_on_top: share of stair blocks with open air above them. Roof stairs
+    should almost always be open to the sky (or to the next roof row).
+    """
+    from .castlegen import _supported
+    unsup = solid_total = stairs = stairs_open = 0
+    st = [ID["wood_stairs"], ID["stone_stairs"]]
+    for v in np.asarray(vols):
+        solid = ~np.isin(v, [ID["air"], ID["water"]])
+        unsup += (solid & ~_supported(solid)).sum()
+        solid_total += solid.sum()
+        s = np.isin(v[:, :-1, :], st)
+        stairs += s.sum()
+        stairs_open += (s & (v[:, 1:, :] == ID["air"])).sum()
+    return {"unsupported": unsup / max(1, solid_total),
+            "stairs_on_top": stairs_open / max(1, stairs)}
+
+
+# Minecraft directions: +x east, -x west, +z south, -z north.
+DIRS = [(1, 0, "east"), (-1, 0, "west"), (0, 1, "south"), (0, -1, "north")]
+
+
+def block_state(vol, x, y, z):
+    """Our tokens have no orientation, so guess it back for Minecraft.
+
+    Stairs: a roof rises toward its ridge, so the tall back of each stair should
+    face the side where the roof continues one block higher (or, failing that,
+    where there's a wall behind it). Doors: the bottom door block becomes the
+    lower half, a door block above another door becomes the upper half.
+    """
+    tok = BLOCKS[vol[x, y, z]]
+    name = MINECRAFT_NAMES[tok]
+    s = vol.shape[0]
+
+    def solid(a, b, c):
+        return 0 <= a < s and 0 <= b < s and 0 <= c < s and vol[a, b, c] != ID["air"]
+
+    if tok.endswith("_stairs"):
+        best = max(DIRS, key=lambda d: 2 * solid(x + d[0], y + 1, z + d[1])
+                   + solid(x + d[0], y, z + d[1]) - solid(x - d[0], y + 1, z - d[1]))
+        return f"{name}[facing={best[2]}]"
+    if tok == "door":
+        lower = not (y > 0 and vol[x, y - 1, z] == ID["door"])
+        return f"{name}[half={'lower' if lower else 'upper'}]"
+    return name
+
+
 def write_datapack(vols, folder):
     """Turn each volume into a Minecraft function: a list of /setblock commands.
 
@@ -71,7 +122,7 @@ def write_datapack(vols, folder):
         s = vol.shape[0]
         lines = [f"fill ~2 ~ ~ ~{s + 1} ~{s - 1} ~{s - 1} minecraft:air"]
         for x, y, z in zip(*np.nonzero(vol != ID["air"])):
-            block = MINECRAFT_NAMES[BLOCKS[vol[x, y, z]]]
+            block = block_state(vol, x, y, z)
             lines.append(f"setblock ~{x + 2} ~{y} ~{z} {block}")
         for d in (fn_dir, old_dir):
             with open(os.path.join(d, f"sample_{i}.mcfunction"), "w") as f:
@@ -92,6 +143,9 @@ def main():
     device = args.device or pick_device()
     ckpt = torch.load(os.path.join(args.run, "ckpt.pt"), map_location=device)
     model = GPT(GPTConfig(**ckpt["cfg"])).to(device).eval()
+    # The start token is the last id in the model's vocabulary. Read it from the
+    # checkpoint: Milestone 1 models had 12 blocks (start = 12), newer ones have 32.
+    bos = ckpt["cfg"]["vocab_size"] - 1
     model.load_state_dict(ckpt["model"])
     size, order = ckpt["size"], ckpt["order"]
     coarse = ckpt.get("coarse", False)
@@ -99,17 +153,18 @@ def main():
     print(f"Loaded step {ckpt['step']} ({order}{' + sketch' if coarse else ''}, {size}^3). "
           f"Sampling {args.n} volumes...")
 
-    start = torch.full((args.n, 1), BOS, dtype=torch.long, device=device)
+    start = torch.full((args.n, 1), bos, dtype=torch.long, device=device)
     seqs = model.generate(start, 1 + n_sketch + size ** 3, args.temperature, args.top_k)
     seqs = seqs[:, 1:].cpu().numpy()  # drop the BOS token
-    seqs = np.minimum(seqs, len(BLOCKS) - 1)  # BOS can't really appear, but be safe
+    seqs = np.minimum(seqs, bos - 1)  # BOS can't really appear, but be safe
     sketches, seqs = seqs[:, :n_sketch], seqs[:, n_sketch:]
     vols = np.stack([unflatten(s, size, order) for s in seqs]).astype(np.uint8)
 
     tag = f"t{args.temperature}"
     np.save(os.path.join(args.run, f"samples_{tag}.npy"), vols)
 
-    real = np.load(f"data/terrain_{size}.npz")["val"][: args.n]
+    data = ckpt.get("data", f"data/terrain_{size}.npz")
+    real = np.load(data)["val"][: args.n]
     if coarse:
         # Show each sketch the model drew right next to the cube it then built.
         pics, titles = [], []
@@ -126,7 +181,8 @@ def main():
 
     print(f"\nSaved {png}\n")
     print(f"{'check':14s} {'samples':>8s} {'real':>8s}")
-    rs, rr = physics_report(vols), physics_report(real)
+    report = building_report if "building" in data else physics_report
+    rs, rr = report(vols), report(real)
     for k in rs:
         print(f"{k:14s} {rs[k]:8.2%} {rr[k]:8.2%}")
 
