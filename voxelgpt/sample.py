@@ -162,7 +162,9 @@ def main():
                     help='label model only: what to build, e.g. "type=tower style=stone damage=3"')
     ap.add_argument("--sweep", default=None, choices=list(ATTRS),
                     help="label model only: try every value of one attribute, --n samples each")
-    ap.add_argument("--retries", type=int, default=2,
+    ap.add_argument("--min_agree", type=float, default=0.8,
+                    help="patch model: share of the sketch's solid tiles the blocks must fill")
+    ap.add_argument("--retries", type=int, default=3,
                     help="patch model: redraw samples whose blocks ignore their sketch")
     ap.add_argument("--chunk", type=int, default=16,
                     help="patch model: how many to draw at once")
@@ -210,11 +212,11 @@ def main():
             sk, patches = model.generate(chunk, args.temperature, args.top_k)
             vol = from_patches(patches, size, order)
             # Guard against "drew a building, then left it out": if the blocks
-            # follow less than half of the sketch, draw the blocks again for
+            # follow less than --min_agree of the sketch, draw the blocks again for
             # the same sketch (up to --retries times). Real buildings always
             # match their sketch, so this only throws away broken samples.
             for _ in range(args.retries):
-                bad = sketch_agreement(sk, vol, VOCAB_SIZE) < 0.5
+                bad = sketch_agreement(sk, vol, VOCAB_SIZE) < args.min_agree
                 if not bad.any():
                     break
                 retried += int(bad.sum())
