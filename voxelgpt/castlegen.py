@@ -46,20 +46,26 @@ FOUNDATION = {"desert": "sandstone", "savanna": "wool", "snowy": "stone_bricks"}
 VILLAGE = ["plains", "taiga", "snowy", "desert", "savanna"]
 
 
-def pick_params(rng):
+def pick_params(rng, size=16):
+    """Random labels. In a 32^3 cube there's room for more storeys: houses get
+    2-3 floors, towers 4-8, walls 1-2. (At 16^3 the random draws are exactly as
+    before, so the old dataset can be rebuilt unchanged.)"""
+    big = size >= 32
     t = rng.choice(TYPES, p=[0.3, 0.3, 0.3, 0.1])
     # Half the generic styles, half village styles.
     style = rng.choice(STYLES, p=[0.2, 0.15, 0.08, 0.07] + [0.1] * 5)
     if t == "cottage":
         floors, roof = 1, rng.choice(["gable", "hip"])
     elif t == "house":
-        floors, roof = 2, rng.choice(["gable", "hip"])
+        floors = int(rng.integers(2, 4)) if big else 2
+        roof = rng.choice(["gable", "hip"])
     elif t == "tower":
-        floors, roof = int(rng.integers(3, 5)), rng.choice(["hip", "flat"])
+        floors = int(rng.integers(4, 9) if big else rng.integers(3, 5))
+        roof = rng.choice(["hip", "flat"])
         if style in VILLAGE:
             style = rng.choice(["stone", "stone", "brick", style])  # towers are mostly masonry
     else:
-        floors, roof = 1, "flat"
+        floors, roof = (int(rng.integers(1, 3)) if big else 1), "flat"
         style = rng.choice(["stone", "brick"])  # town walls are masonry
     if style in ("sandstone", "desert") and rng.random() < 0.7:
         roof = "flat"  # desert houses mostly have flat roofs
@@ -68,7 +74,18 @@ def pick_params(rng):
             "damage": damage}
 
 
-def footprint(t, rng):
+def footprint(t, rng, size=16):
+    """Width and depth in blocks. Blocks keep their real Minecraft size (a door
+    is always 2 high), so a bigger cube means bigger buildings, not zoomed ones."""
+    if size >= 32:
+        if t == "cottage":
+            return int(rng.integers(6, 13)), int(rng.integers(5, 10))
+        if t == "house":
+            return int(rng.integers(9, 19)), int(rng.integers(7, 13))
+        if t == "tower":
+            s = int(rng.integers(5, 10))
+            return s, s
+        return int(rng.integers(14, 29)), 3
     if t == "cottage":
         return int(rng.integers(5, 10)), int(rng.integers(5, 8))
     if t == "house":
@@ -92,7 +109,7 @@ def build(params, size, rng):
     (floors may be lowered so the building fits)."""
     p = dict(params)
     t = p["type"]
-    w, d = footprint(t, rng)
+    w, d = footprint(t, rng, size)
     w, d = min(w, size - 2), min(d, size - 2)
     fh = TOWER_FLOOR_H if t == "tower" else FLOOR_H
     while 1 + p["floors"] * fh + roof_height(p["roof"], w, d) > size and p["floors"] > 1:
@@ -253,7 +270,8 @@ def damage(v, level, rng):
     xs, zs = np.nonzero(solid.any(axis=1))
     removed = np.zeros_like(solid)
     g = np.indices(v.shape)
-    n_bites = {1: 3, 2: 4, 3: 6}[level]
+    # Taller buildings take more bites, so damage looks the same at any size.
+    n_bites = round({1: 3, 2: 4, 3: 6}[level] * max(1.0, h / 12))
     radius = {1: (1.0, 1.8), 2: (2.0, 3.5), 3: (2.5, 4.5)}[level]
     for _ in range(n_bites):
         c = (rng.integers(xs.min(), xs.max() + 1),
@@ -291,7 +309,7 @@ def damage(v, level, rng):
 def generate(n, size, rng):
     """Yields (volume, labels) pairs."""
     for _ in range(n):
-        vol, p = build(pick_params(rng), size, rng)
+        vol, p = build(pick_params(rng, size), size, rng)
         yield vol, p
 
 
