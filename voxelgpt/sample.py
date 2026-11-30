@@ -17,7 +17,9 @@ import numpy as np
 import torch
 
 from .blocks import BLOCKS, ID, MINECRAFT_NAMES
+from .blocks import VOCAB_SIZE
 from .coarse import n_sketch_tokens, sketch_to_volume
+from .conditions import ATTRS, N_COND, describe, encode, parse
 from .common import pick_device
 from .model import GPT, GPTConfig
 from .ordering import unflatten
@@ -97,6 +99,25 @@ def block_state(vol, x, y, z):
     return name
 
 
+def obedience_report(vols, labels):
+    """Did the model build what we asked for? We can't check everything, but we
+    can measure a few things per request and see if they move the right way:
+    blocks (a ruin should have fewer), rubble (gravel, only in damaged builds),
+    estimated floors, and how often the roof comes out flat."""
+    from .buildings import estimate_labels, trim
+    groups = {}
+    for v, l in zip(vols, labels):
+        groups.setdefault(describe(l), []).append(v)
+    print(f"\n{'asked for':40s} {'blocks':>7s} {'rubble':>7s} {'floors':>7s} {'flat roof':>9s}")
+    for ask, vs in groups.items():
+        est = [estimate_labels(t) for t in (trim(v) for v in vs) if t is not None]
+        blocks = np.mean([(v != ID["air"]).sum() for v in vs])
+        rubble = np.mean([(v == ID["gravel"]).sum() for v in vs])
+        floors = np.mean([e["floors_est"] for e in est]) if est else 0
+        flat = np.mean([e["roof_shape"] == "flat" for e in est]) if est else 0
+        print(f"{ask[:40]:40s} {blocks:7.0f} {rubble:7.1f} {floors:7.1f} {flat:9.0%}")
+
+
 def write_datapack(vols, folder):
     """Turn each volume into a Minecraft function: a list of /setblock commands.
 
@@ -137,6 +158,10 @@ def main():
     ap.add_argument("--top_k", type=int, default=None)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default=None)
+    ap.add_argument("--ask", default="",
+                    help='label model only: what to build, e.g. "type=tower style=stone damage=3"')
+    ap.add_argument("--sweep", default=None, choices=list(ATTRS),
+                    help="label model only: try every value of one attribute, --n samples each")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -153,19 +178,43 @@ def main():
     print(f"Loaded step {ckpt['step']} ({order}{' + sketch' if coarse else ''}, {size}^3). "
           f"Sampling {args.n} volumes...")
 
-    start = torch.full((args.n, 1), bos, dtype=torch.long, device=device)
-    seqs = model.generate(start, 1 + n_sketch + size ** 3, args.temperature, args.top_k)
-    seqs = seqs[:, 1:].cpu().numpy()  # drop the BOS token
-    seqs = np.minimum(seqs, bos - 1)  # BOS can't really appear, but be safe
+    # The prompt: BOS, then (for a label model) the 5 label tokens you asked for.
+    cond = ckpt.get("cond", False)
+    if (args.ask or args.sweep) and not cond:
+        raise SystemExit("This model was trained without labels (train.py --cond).")
+    asks = [parse(args.ask)] if cond else [{}]
+    if args.sweep:
+        asks = [dict(asks[0], **{args.sweep: v}) for v in ATTRS[args.sweep]]
+    prompts = []
+    for a in asks:
+        p = [bos] + (list(encode(a)) if cond else [])
+        prompts += [p] * args.n
+    n_cond = N_COND if cond else 0
+    start = torch.tensor(prompts, dtype=torch.long, device=device)
+    seqs = []
+    for chunk in start.split(8):  # 8 at a time keeps memory small
+        seqs.append(model.generate(chunk, 1 + n_cond + n_sketch + size ** 3,
+                                   args.temperature, args.top_k).cpu())
+    seqs = torch.cat(seqs).numpy()
+    labels = seqs[:, 1:1 + n_cond]
+    seqs = seqs[:, 1 + n_cond:]  # drop BOS and labels
+    seqs = np.minimum(seqs, VOCAB_SIZE - 1)  # only block ids can be voxels
     sketches, seqs = seqs[:, :n_sketch], seqs[:, n_sketch:]
     vols = np.stack([unflatten(s, size, order) for s in seqs]).astype(np.uint8)
 
     tag = f"t{args.temperature}"
+    if args.ask or args.sweep:
+        slug = "_".join(args.ask.replace("=", "-").split())
+        tag += (f"_{slug}" if slug else "") + (f"_sweep-{args.sweep}" if args.sweep else "")
     np.save(os.path.join(args.run, f"samples_{tag}.npy"), vols)
 
     data = ckpt.get("data", f"data/terrain_{size}.npz")
     real = np.load(data)["val"][: args.n]
-    if coarse:
+    if cond:
+        # Label each picture with what was asked for.
+        pics = list(vols)
+        titles = [describe(l) for l in labels]
+    elif coarse:
         # Show each sketch the model drew right next to the cube it then built.
         pics, titles = [], []
         for i, (sk, vol) in enumerate(zip(sketches, vols)):
@@ -185,6 +234,8 @@ def main():
     rs, rr = report(vols), report(real)
     for k in rs:
         print(f"{k:14s} {rs[k]:8.2%} {rr[k]:8.2%}")
+    if cond:
+        obedience_report(vols, labels)
 
 
 if __name__ == "__main__":
