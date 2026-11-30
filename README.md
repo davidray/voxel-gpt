@@ -206,7 +206,11 @@ What changed, and why (details in `patchgpt.py`):
   `--checkpoint` (activation checkpointing: forget those tables after the
   forward pass and recompute them during backward, ~35% slower, half the memory).
 
-`sample.py` now also prints how many samples came out empty.
+`sample.py` now also prints how many samples came out empty, and redraws
+samples whose blocks fill less than 80% of their own sketch (`--min_agree`,
+`--retries`). That's a sampling-time guard, not a cure: the first 32³ model
+often draws only part of the building along x (the slowest reading axis), even
+with the sketch wired in. With the guard, about 1 in 16 still comes out empty.
 
 ## Where the data comes from
 
