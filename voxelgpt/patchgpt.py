@@ -323,3 +323,14 @@ class PatchGPT(nn.Module):
             if k < N - 1:
                 h = self.run_global(self.embed_patches(out[:, k:k + 1], kk), caches)
         return sk, out
+
+
+def sketch_agreement(sketch, vols, n_blocks):
+    """How well did the blocks follow the sketch? Re-sketch the finished cube
+    and compare: the share of tiles the sketch called solid that really came
+    out solid. Real buildings score 1.0 by definition. sketch: (B, 512) in
+    reading order, vols: (B, s, s, s). Returns (B,) floats."""
+    redo = sketches(vols, n_blocks).reshape(len(vols), -1)[:, sketch_order(vols.shape[1]).to(vols.device)]
+    solid = sketch != 0
+    hit = (solid & (redo != 0)).sum(1).float()
+    return hit / solid.sum(1).clamp(min=1).float()
