@@ -59,6 +59,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint
 
 from .model import Block, GPTConfig
 from .ordering import visit_order
@@ -86,6 +87,7 @@ class PatchConfig:
     local_head: int = 4
     local_embd: int = 128
     dropout: float = 0.0
+    checkpoint: bool = False  # trade compute for memory while training (see run_global)
 
 
 # ---------------------------------------------------------------------------
@@ -222,8 +224,16 @@ class PatchGPT(nn.Module):
         return e + self.patch_pos(k)
 
     def run_global(self, x, caches=None):
+        """Activation checkpointing: normally every layer keeps its attention
+        table (4,600 x 4,600 numbers per head per cube) in memory until the
+        backward pass needs it. With checkpoint on, a layer forgets them and
+        recomputes them during backward. About a third more compute, but only
+        one layer's tables are alive at a time, so it fits in the Mac's memory."""
         for i, b in enumerate(self.blocks):
-            x = b(x, None if caches is None else caches[i])
+            if self.cfg.checkpoint and self.training and caches is None:
+                x = torch.utils.checkpoint.checkpoint(b, x, use_reentrant=False)
+            else:
+                x = b(x, None if caches is None else caches[i])
         return self.ln_f(x)
 
     def local_context(self, h, k, sketch):

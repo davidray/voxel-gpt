@@ -174,6 +174,8 @@ def main():
     ap.add_argument("--patch", action="store_true",
                     help="two-level model for 32^3: one token per 2x2x2 patch (patchgpt.py). "
                          "Always draws a sketch first")
+    ap.add_argument("--checkpoint", action="store_true",
+                    help="patch model: recompute attention in the backward pass to save memory")
     ap.add_argument("--local_layer", type=int, default=2)
     ap.add_argument("--local_embd", type=int, default=128)
     ap.add_argument("--label_dropout", type=float, default=0.2)
@@ -282,7 +284,8 @@ def train_patch(args, device, data, out, vocab, bos):
                       n_prefix=1 + train.n_cond + n_sketch, n_sketch=n_sketch,
                       order=args.order, n_layer=args.n_layer, n_head=args.n_head,
                       n_embd=args.n_embd, local_layer=args.local_layer,
-                      local_embd=args.local_embd, dropout=args.dropout)
+                      local_embd=args.local_embd, dropout=args.dropout,
+                      checkpoint=args.checkpoint)
     model = PatchGPT(cfg).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1)
     n_patches = (size // 2) ** 3
