@@ -21,9 +21,13 @@ from .blocks import ID
 
 A = ID["air"]
 TYPES = ["cottage", "house", "tower", "wall"]
-STYLES = ["timber", "stone", "brick", "sandstone"]
+STYLES = ["timber", "stone", "brick", "sandstone",
+          # Imitations of Minecraft's village styles. Only ~30 real examples of each
+          # exist, too few for the model to learn the label (Milestone 3 result).
+          "plains", "taiga", "snowy", "desert", "savanna"]
 ROOFS = ["gable", "hip", "flat"]
 FLOOR_H = 4  # 3 blocks of headroom + 1 block of floor
+TOWER_FLOOR_H = 3  # towers are cramped: 2 blocks of headroom, so they can be taller
 
 # style -> (wall, frame, roof stairs, roof slab, floor)
 MATERIALS = {
@@ -31,22 +35,33 @@ MATERIALS = {
     "stone": (["cobblestone", "stone_bricks"], "stone_bricks", "stone_stairs", "stone_slab", "planks"),
     "brick": (["bricks"], "log", "stone_stairs", "stone_slab", "planks"),
     "sandstone": (["sandstone"], "sandstone", "wood_stairs", "wood_slab", "sandstone"),
+    # Village look-alikes, built from what the real village pieces are made of:
+    "plains": (["planks"], "log", "wood_stairs", "wood_slab", "planks"),        # oak + cobble
+    "taiga": (["log"], "log", "wood_stairs", "wood_slab", "planks"),            # log cabins
+    "snowy": (["snow"], "log", "wood_stairs", "wood_slab", "planks"),           # snow-block walls
+    "desert": (["sandstone"], "wool", "stone_stairs", "stone_slab", "sandstone"),  # terracotta trim
+    "savanna": (["planks", "wool"], "log", "wood_stairs", "wood_slab", "planks"),  # acacia + clay
 }
+FOUNDATION = {"desert": "sandstone", "savanna": "wool", "snowy": "stone_bricks"}
+VILLAGE = ["plains", "taiga", "snowy", "desert", "savanna"]
 
 
 def pick_params(rng):
-    t = rng.choice(TYPES, p=[0.35, 0.35, 0.2, 0.1])
-    style = rng.choice(STYLES, p=[0.4, 0.3, 0.15, 0.15])
+    t = rng.choice(TYPES, p=[0.3, 0.3, 0.3, 0.1])
+    # Half the generic styles, half village styles.
+    style = rng.choice(STYLES, p=[0.2, 0.15, 0.08, 0.07] + [0.1] * 5)
     if t == "cottage":
         floors, roof = 1, rng.choice(["gable", "hip"])
     elif t == "house":
-        floors, roof = int(rng.integers(2, 4)), rng.choice(["gable", "hip"])
+        floors, roof = 2, rng.choice(["gable", "hip"])
     elif t == "tower":
-        floors, roof = int(rng.integers(2, 4)), rng.choice(["hip", "flat"])
+        floors, roof = int(rng.integers(3, 5)), rng.choice(["hip", "flat"])
+        if style in VILLAGE:
+            style = rng.choice(["stone", "stone", "brick", style])  # towers are mostly masonry
     else:
         floors, roof = 1, "flat"
         style = rng.choice(["stone", "brick"])  # town walls are masonry
-    if style == "sandstone" and rng.random() < 0.7:
+    if style in ("sandstone", "desert") and rng.random() < 0.7:
         roof = "flat"  # desert houses mostly have flat roofs
     damage = int(rng.choice(4, p=[0.4, 0.2, 0.2, 0.2]))
     return {"type": str(t), "style": str(style), "floors": floors, "roof": str(roof),
@@ -59,7 +74,7 @@ def footprint(t, rng):
     if t == "house":
         return int(rng.integers(7, 12)), int(rng.integers(6, 9))
     if t == "tower":
-        s = int(rng.integers(5, 8))
+        s = int(rng.integers(4, 7))  # narrow, so a tower reads as tall
         return s, s
     return int(rng.integers(9, 15)), 3  # wall segment
 
@@ -79,9 +94,10 @@ def build(params, size, rng):
     t = p["type"]
     w, d = footprint(t, rng)
     w, d = min(w, size - 2), min(d, size - 2)
-    while 1 + p["floors"] * FLOOR_H + roof_height(p["roof"], w, d) > size and p["floors"] > 1:
+    fh = TOWER_FLOOR_H if t == "tower" else FLOOR_H
+    while 1 + p["floors"] * fh + roof_height(p["roof"], w, d) > size and p["floors"] > 1:
         p["floors"] -= 1
-    if 1 + p["floors"] * FLOOR_H + roof_height(p["roof"], w, d) > size:
+    if 1 + p["floors"] * fh + roof_height(p["roof"], w, d) > size:
         p["roof"] = "flat"
 
     walls, frame, stairs, slab, floor = MATERIALS[p["style"]]
@@ -90,14 +106,14 @@ def build(params, size, rng):
     v = np.zeros((size, size, size), np.uint8)
     x0, z0 = (size - w) // 2, (size - d) // 2   # center the footprint
     x1, z1 = x0 + w - 1, z0 + d - 1
-    top = p["floors"] * FLOOR_H                  # y of the ceiling
+    top = p["floors"] * fh                  # y of the ceiling
 
     # Foundation, then hollow walls, floors and ceiling.
-    v[x0:x1 + 1, 0, z0:z1 + 1] = ID["cobblestone"]
+    v[x0:x1 + 1, 0, z0:z1 + 1] = ID[FOUNDATION.get(p["style"], "cobblestone")]
     v[x0:x1 + 1, 1:top + 1, z0:z1 + 1] = wall
     v[x0 + 1:x1, 1:top, z0 + 1:z1] = A
     for k in range(1, p["floors"] + 1):
-        y = k * FLOOR_H
+        y = k * fh
         v[x0 + 1:x1, y, z0 + 1:z1] = floor
         if p["style"] == "timber" or t == "tower":
             v[x0:x1 + 1, y, z0:z1 + 1] = np.where(
@@ -115,7 +131,7 @@ def build(params, size, rng):
 
     # Windows: glass on every floor, between posts. Towers get narrow slits.
     for k in range(p["floors"] if t != "wall" else 0):
-        yb = k * FLOOR_H + 2
+        yb = k * fh + 2
         tall = t != "tower" and rng.random() < 0.4
         every = 4 if t == "tower" else 2
         for x in range(x0 + 2, x1 - 1, every):
@@ -136,17 +152,26 @@ def build(params, size, rng):
 
     # A little life inside: lights, furniture, and a ladder between floors.
     for k in range(p["floors"]):
-        y = k * FLOOR_H + 1
+        y = k * fh + 1
         if w > 2 and d > 2:
             for _ in range(int(rng.integers(0, 3))):
                 v[int(rng.integers(x0 + 1, x1)), y, z1 - 1] = ID["furniture"]
             if rng.random() < 0.7:
                 v[x0 + 1, y + 1, int(rng.integers(z0 + 1, z1))] = ID["light"]
         if p["floors"] > 1 and w > 2 and d > 2:
-            v[x1 - 1, y:y + FLOOR_H, z1 - 1] = ID["ladder"]
+            v[x1 - 1, y:y + fh, z1 - 1] = ID["ladder"]
 
     # Roof.
     if p["roof"] == "flat":
+        if t == "tower" and top + 1 < size:
+            # Corbelled parapet: the top ring sticks out one block all round.
+            xa, xb = max(x0 - 1, 0), min(x1 + 1, size - 1)
+            za, zb = max(z0 - 1, 0), min(z1 + 1, size - 1)
+            ring = np.zeros((size, size), bool)
+            ring[xa:xb + 1, za:zb + 1] = True
+            ring[x0:x1 + 1, z0:z1 + 1] = False
+            v[:, top, :][ring] = frame
+            x0, x1, z0, z1 = xa, xb, za, zb  # battlements go on the wider ring
         if t in ("tower", "wall") or rng.random() < 0.5:   # battlements
             for x in range(x0, x1 + 1):
                 for z in range(z0, z1 + 1):

@@ -147,9 +147,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--size", type=int, default=16)
     ap.add_argument("--sources", default="craftassist,vanilla,procedural")
-    ap.add_argument("--procedural", type=int, default=1000,
-                    help="how many generated buildings to add (about as many as the "
-                         "real ones, so real builds still make up half the data)")
+    ap.add_argument("--procedural", type=int, default=2000,
+                    help="how many generated buildings to add. 2000 gives the rare labels "
+                         "(towers, village styles) a few hundred examples each")
+    ap.add_argument("--repeat_vanilla", type=int, default=3,
+                    help="show each Minecraft village building this many times in training "
+                         "(there are only ~30 per style). Repeats are exact copies, so too "
+                         "many teaches the model to memorize them")
     ap.add_argument("--jar", default=None, help="Minecraft jar (found automatically)")
     ap.add_argument("--val_frac", type=float, default=0.08)
     ap.add_argument("--no_augment", action="store_true")
@@ -183,6 +187,8 @@ def main():
         vols, metas = [], []
         for vol, lab in rows:
             copies = [vol] if args.no_augment else augment(vol)
+            if name == "train" and lab["source"] == "vanilla":
+                copies = copies * args.repeat_vanilla
             for k, c in enumerate(copies):
                 vols.append(c)
                 metas.append(json.dumps(dict(lab, aug=k)))
