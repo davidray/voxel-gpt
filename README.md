@@ -158,6 +158,11 @@ python -m voxelgpt.sample runs/buildings_cond --ask "type=house style=timber" --
 | roof | gable, hip, flat (generated); pitched, flat (estimated for real builds) |
 | damage | 0 intact, 1 holes, 2 big bites, 3 ruin |
 
+Labels need examples. The first label model ignored "tower" and the village styles,
+which had only ~30-150 examples each, so `castlegen.py` now also makes narrow
+3-4 floor towers and imitations of the five village styles, and `buildings.py`
+shows each real village building 3 times (`--repeat_vanilla`).
+
 `sample.py` prints an "obedience" table: for each request, the average block
 count, rubble, estimated floors and how often the roof is flat. If the labels
 work, those numbers move with what you asked for.
