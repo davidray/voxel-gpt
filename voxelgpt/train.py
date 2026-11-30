@@ -176,6 +176,9 @@ def main():
                          "Always draws a sketch first")
     ap.add_argument("--checkpoint", action="store_true",
                     help="patch model: recompute attention in the backward pass to save memory")
+    ap.add_argument("--init_from", default=None,
+                    help="patch model: start from this run's weights instead of random ones "
+                         "(same model size and data). Learning rate warms up again")
     ap.add_argument("--local_layer", type=int, default=2)
     ap.add_argument("--local_embd", type=int, default=128)
     ap.add_argument("--label_dropout", type=float, default=0.2)
@@ -287,6 +290,12 @@ def train_patch(args, device, data, out, vocab, bos):
                       local_embd=args.local_embd, dropout=args.dropout,
                       checkpoint=args.checkpoint)
     model = PatchGPT(cfg).to(device)
+    if args.init_from:
+        # Keep training an earlier run. Only the weights carry over; the optimizer
+        # starts fresh, so the warmup protects them from big first steps.
+        prev = torch.load(os.path.join(args.init_from, "ckpt.pt"), map_location=device)
+        model.load_state_dict(prev["model"])
+        print(f"starting from {args.init_from} (step {prev['step']})")
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1)
     n_patches = (size // 2) ** 3
     print(f"device={device}  params={model.num_params():,}  order={args.order}  "
