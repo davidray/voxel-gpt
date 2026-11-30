@@ -94,6 +94,7 @@ Give each run its own `--name` so they don't overwrite each other.
 | `voxelgpt/vanilla.py` | Extracts village buildings from your Minecraft jar |
 | `voxelgpt/craftassist.py` | Downloads and safely loads the CraftAssist houses |
 | `voxelgpt/castlegen.py` | Generates labeled medieval buildings, with damage |
+| `voxelgpt/conditions.py` | Milestone 3: turns labels into prompt tokens |
 
 ## Milestone 2: buildings
 
@@ -129,6 +130,37 @@ schematic dumps with no license.
 Every building gets labels in `data/buildings_16.jsonl` (and `meta_train`/`meta_val`
 in the .npz): source, type, style, damage, plus estimates of floors, roof material
 and roof shape for real builds. Milestone 3 conditions on these.
+
+## Milestone 3: ask for a building
+
+Same data, but each training sequence now starts with the building's labels:
+`[BOS] [type] [style] [floors] [roof] [damage] [sketch] [voxels]`. The model is
+never graded on the labels (they're given, not predicted), and each label is
+hidden ("any") 20% of the time so you can leave things unspecified. Details in
+`conditions.py`.
+
+```bash
+python -m voxelgpt.train --size 16 --data data/buildings_16.npz --coarse --order columns \
+    --cond --steps 3000 --name buildings_cond
+
+# Ask for something specific
+python -m voxelgpt.sample runs/buildings_cond --ask "type=tower style=stone damage=3"
+
+# Or change one thing at a time: same request, damage 0, 1, 2, 3
+python -m voxelgpt.sample runs/buildings_cond --ask "type=house style=timber" --sweep damage --n 4
+```
+
+| Attribute | Values |
+|---|---|
+| type | cottage, house, tower, wall, temple, library, workshop, stable |
+| style | timber, stone, brick, sandstone (generated); plains, taiga, snowy, desert, savanna, outpost, trail_ruins (Minecraft villages); player (CraftAssist) |
+| floors | 1, 2, 3, 4 |
+| roof | gable, hip, flat (generated); pitched, flat (estimated for real builds) |
+| damage | 0 intact, 1 holes, 2 big bites, 3 ruin |
+
+`sample.py` prints an "obedience" table: for each request, the average block
+count, rubble, estimated floors and how often the roof is flat. If the labels
+work, those numbers move with what you asked for.
 
 ## Where the data comes from
 
