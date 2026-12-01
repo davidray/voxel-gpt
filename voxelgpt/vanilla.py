@@ -57,12 +57,22 @@ def find_jar():
     return sorted(jars)[-1]
 
 
-def structure_to_volume(tree):
-    """Parsed .nbt structure -> [x, y, z] uint8 volume in our vocabulary."""
+# Trail ruins are stored BURIED: about half of every piece is the gravel it lies
+# under (the game later turns some of it into suspicious gravel to dig up).
+# Kept as-is, a "trail_ruins building" is a solid lump of gravel and brick, and
+# that's what the model learned to draw. Strip the fill to keep the walls.
+BURIAL_FILL = ("minecraft:gravel", "minecraft:suspicious_gravel",
+               "minecraft:sand", "minecraft:suspicious_sand")
+
+
+def structure_to_volume(tree, strip=()):
+    """Parsed .nbt structure -> [x, y, z] uint8 volume in our vocabulary.
+    Blocks named in `strip` become air."""
     sx, sy, sz = tree["size"]
     palette = tree["palette"] if "palette" in tree else tree["palettes"][0]
     # Older game versions call the block name "Name"; 26.x calls it "id".
-    lut = np.array([from_name(p.get("Name") or p.get("id")) for p in palette], dtype=np.uint8)
+    names = [p.get("Name") or p.get("id") for p in palette]
+    lut = np.array([0 if n in strip else from_name(n) for n in names], dtype=np.uint8)
     vol = np.zeros((sx, sy, sz), dtype=np.uint8)
     for b in tree["blocks"]:
         x, y, z = b["pos"]
@@ -87,7 +97,9 @@ def labels_for(path):
         if word in core:
             btype = t
             break
-    if any(w in core for w in ("shop", "smith", "tannery", "fletcher", "cartographer",
+    if "trail_ruins" in parts:
+        btype = None  # rooms of a buried town; we can't tell what they were, so "any"
+    elif any(w in core for w in ("shop", "smith", "tannery", "fletcher", "cartographer",
                                "mason", "shepherd", "fisher", "armorer", "butcher")):
         btype = "workshop"
     return {"type": btype, "style": style, "damage": damage, "name": core,
@@ -104,7 +116,8 @@ def load(jar=None):
         for n in names:
             if any(w in n.split("/")[-1] or f"/{w}" in n for w in SKIP_WORDS):
                 continue
-            vol = structure_to_volume(nbt.load(z.read(n)))
+            strip = BURIAL_FILL if "/trail_ruins/" in n else ()
+            vol = structure_to_volume(nbt.load(z.read(n)), strip)
             lab = labels_for(n)
             lab.update(source="vanilla", license="Mojang (local use only, do not share)",
                        jar=os.path.basename(jar))

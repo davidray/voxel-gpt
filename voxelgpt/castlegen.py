@@ -45,8 +45,25 @@ MATERIALS = {
 FOUNDATION = {"desert": "sandstone", "savanna": "wool", "snowy": "stone_bricks"}
 VILLAGE = ["plains", "taiga", "snowy", "desert", "savanna"]
 
+# Look-alikes of the two rarest real styles. The game has only ONE pillager
+# outpost watchtower (plus an overgrown copy) and ~30 buried trail-ruin rooms,
+# so the model saw "outpost" and "trail_ruins" almost never, and only ever as
+# a tower / a ruined workshop. A few hundred generated examples teach the label
+# in every combination (an outpost house, a trail_ruins tower with damage 0...),
+# exactly as the village look-alikes did for plains/taiga/... in v2.
+# Off by default so that older datasets can be rebuilt with the same random draws.
+EXTRA = ["outpost", "trail_ruins"]
+MATERIALS.update({
+    # Dark-oak watchtower: plank walls on a cobblestone base, log posts every
+    # 2 blocks, fence-filled windows, big overhanging wooden roof.
+    "outpost": (["planks"], "log", "wood_stairs", "wood_slab", "planks"),
+    # Mud bricks and bricks with bands of coloured terracotta; flat, broken tops.
+    "trail_ruins": (["bricks"], "wool", "stone_stairs", "stone_slab", "bricks"),
+})
+FOUNDATION.update({"outpost": "cobblestone", "trail_ruins": "bricks"})
 
-def pick_params(rng, size=16):
+
+def pick_params(rng, size=16, extra=False):
     """Random labels. In a 32^3 cube there's room for more storeys: houses get
     2-3 floors, towers 4-8, walls 1-2. (At 16^3 the random draws are exactly as
     before, so the old dataset can be rebuilt unchanged.)"""
@@ -70,6 +87,15 @@ def pick_params(rng, size=16):
     if style in ("sandstone", "desert") and rng.random() < 0.7:
         roof = "flat"  # desert houses mostly have flat roofs
     damage = int(rng.choice(4, p=[0.4, 0.2, 0.2, 0.2]))
+    # Only draws extra random numbers when asked, so extra=False reproduces the
+    # old datasets exactly.
+    if extra and t != "wall" and rng.random() < 0.2:
+        style = str(rng.choice(EXTRA))
+        if style == "outpost":
+            roof = rng.choice(["hip", "gable"])  # the real one has a wide pitched roof
+        else:
+            roof = "flat"                        # ruins have lost their roofs
+            damage = int(rng.choice(4, p=[0.15, 0.15, 0.3, 0.4]))
     return {"type": str(t), "style": str(style), "floors": floors, "roof": str(roof),
             "damage": damage}
 
@@ -136,7 +162,7 @@ def build(params, size, rng):
             v[x0:x1 + 1, y, z0:z1 + 1] = np.where(
                 v[x0:x1 + 1, y, z0:z1 + 1] == wall, frame, v[x0:x1 + 1, y, z0:z1 + 1])
     # Corner posts and (timber) wall posts every few blocks.
-    step = 3 if p["style"] == "timber" else 99
+    step = {"timber": 3, "outpost": 2}.get(p["style"], 99)
     for x in range(x0, x1 + 1):
         for z in (z0, z1):
             if x in (x0, x1) or (x - x0) % step == 0:
@@ -146,6 +172,15 @@ def build(params, size, rng):
             if z in (z0, z1) or (z - z0) % step == 0:
                 v[x, 1:top + 1, z] = frame
 
+    if p["style"] == "outpost":   # cobblestone lower storey, like the real watchtower
+        base = v[x0:x1 + 1, 1:3, z0:z1 + 1]
+        base[base == wall] = ID["cobblestone"]
+    if p["style"] == "trail_ruins":  # terracotta bands every third row
+        for y in range(3, top + 1, 3):
+            layer = v[x0:x1 + 1, y, z0:z1 + 1]
+            layer[layer == wall] = ID["wool"]
+    window = {"outpost": ID["fence"], "trail_ruins": A}.get(p["style"], ID["glass"])
+
     # Windows: glass on every floor, between posts. Towers get narrow slits.
     for k in range(p["floors"] if t != "wall" else 0):
         yb = k * fh + 2
@@ -154,11 +189,11 @@ def build(params, size, rng):
         for x in range(x0 + 2, x1 - 1, every):
             for z in (z0, z1):
                 if v[x, yb, z] == wall:
-                    v[x, yb:yb + 1 + tall, z] = ID["glass"]
+                    v[x, yb:yb + 1 + tall, z] = window
         for z in range(z0 + 2, z1 - 1, every):
             for x in (x0, x1):
                 if v[x, yb, z] == wall:
-                    v[x, yb:yb + 1 + tall, z] = ID["glass"]
+                    v[x, yb:yb + 1 + tall, z] = window
 
     # Door in the middle of the front wall (walls don't need one).
     if t != "wall":
@@ -189,7 +224,9 @@ def build(params, size, rng):
             ring[x0:x1 + 1, z0:z1 + 1] = False
             v[:, top, :][ring] = frame
             x0, x1, z0, z1 = xa, xb, za, zb  # battlements go on the wider ring
-        if t in ("tower", "wall") or rng.random() < 0.5:   # battlements
+        if p["style"] == "trail_ruins":
+            pass                                            # no battlements on a ruin
+        elif t in ("tower", "wall") or rng.random() < 0.5:   # battlements
             for x in range(x0, x1 + 1):
                 for z in range(z0, z1 + 1):
                     edge = x in (x0, x1) or z in (z0, z1)
@@ -306,10 +343,11 @@ def damage(v, level, rng):
     return v
 
 
-def generate(n, size, rng):
-    """Yields (volume, labels) pairs."""
+def generate(n, size, rng, extra=False):
+    """Yields (volume, labels) pairs. extra=True adds the outpost and trail_ruins
+    look-alikes (about 1 in 5 non-wall buildings)."""
     for _ in range(n):
-        vol, p = build(pick_params(rng, size), size, rng)
+        vol, p = build(pick_params(rng, size, extra), size, rng)
         yield vol, p
 
 
@@ -323,9 +361,15 @@ if __name__ == "__main__":
     ap.add_argument("--size", type=int, default=16)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="castles.png")
+    ap.add_argument("--extra", action="store_true", help="include outpost/trail_ruins look-alikes")
+    ap.add_argument("--style", default=None, help="only show this style")
     args = ap.parse_args()
     rng = np.random.default_rng(args.seed)
-    items = list(generate(args.n, args.size, rng))
+    if args.style:
+        items = [it for it in generate(args.n * 40, args.size, rng, args.extra)
+                 if it[1]["style"] == args.style][:args.n]
+    else:
+        items = list(generate(args.n, args.size, rng, args.extra))
     titles = [f"{p['style']} {p['type']}, {p['floors']}F, {p['roof']}, dmg {p['damage']}"
               for _, p in items]
     save_grid([v for v, _ in items], args.out, titles)
