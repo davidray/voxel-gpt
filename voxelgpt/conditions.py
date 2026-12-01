@@ -31,20 +31,27 @@ ATTRS = {
     "type": ["cottage", "house", "tower", "wall", "temple", "library", "workshop", "stable"],
     "style": ["timber", "stone", "brick", "sandstone", "player",
               "plains", "taiga", "snowy", "desert", "savanna", "outpost", "trail_ruins"],
-    "floors": ["1", "2", "3", "4"],
+    "floors": ["1", "2", "3", "4", "5", "6", "7", "8"],
     "roof": ["gable", "hip", "flat", "pitched"],
     "damage": ["0", "1", "2", "3"],
 }
 SLOTS = list(ATTRS)
 N_COND = len(SLOTS)
 
-# Token ids: for each slot, "any" first, then its values.
+# Token ids: for each slot, "any" first, then its values. Floors 5-8 arrived
+# with the 32^3 buildings; their ids go at the very end so that the ids of
+# everything else (and so older checkpoints) stay the same.
+LATE = {("floors", v) for v in ["5", "6", "7", "8"]}
 TOKENS = {}
 _next = VOCAB_SIZE
 for _slot in SLOTS:
     for _v in ["any"] + ATTRS[_slot]:
-        TOKENS[(_slot, _v)] = _next
-        _next += 1
+        if (_slot, _v) not in LATE:
+            TOKENS[(_slot, _v)] = _next
+            _next += 1
+for _sv in sorted(LATE):
+    TOKENS[_sv] = _next
+    _next += 1
 N_COND_TOKENS = len(TOKENS)
 NAMES = {i: f"{s}:{v}" for (s, v), i in TOKENS.items()}
 ANY = np.array([TOKENS[(s, "any")] for s in SLOTS])
@@ -58,7 +65,7 @@ def labels_from_meta(meta):
     out = {
         "type": meta.get("type"),
         "style": meta.get("style"),
-        "floors": str(min(int(floors), 4)),
+        "floors": str(min(int(floors), 8)),
         "roof": roof,
         "damage": str(meta.get("damage", 0)),
     }

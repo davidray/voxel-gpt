@@ -38,6 +38,7 @@ import os
 import numpy as np
 
 from .blocks import BLOCKS, ID
+from .coarse import sketch
 
 
 def trim(vol):
@@ -79,6 +80,9 @@ def estimate_labels(vol):
     solid = ~np.isin(vol, list(SOLID_EXCLUDE))
     sx, sy, sz = vol.shape
     cols = solid.any(axis=1)                       # footprint, seen from above
+    if not cols.any():                             # only plants/leaves/lights: no walls at all
+        return {"floors_est": 1, "roof_material": "air", "roof_shape": "flat",
+                "dims": [int(sx), int(sy), int(sz)]}
     area = max(1, cols.sum())
     # A "full layer" covers most of the footprint: a floor, a ceiling or a flat roof.
     cover = [(solid[:, y, :] & cols).sum() / area for y in range(sy)]
@@ -136,9 +140,16 @@ def gather(sources, size, n_procedural, seed, jar=None):
             if (t == ID["other"]).sum() > 0.2 * n_solid:
                 skipped[f"{src}: exotic materials"] += 1
                 continue
+            placed = place(t, size)
+            # A build so sparse that its 4x4x4 sketch is all air (a few posts and
+            # fences) teaches "draw a building, then leave it out". Those caused
+            # some of the empty samples, so skip them.
+            if not sketch(placed).any():
+                skipped[f"{src}: too sparse to sketch"] += 1
+                continue
             lab = dict(lab)
             lab.update(estimate_labels(t))
-            items.append((place(t, size), lab))
+            items.append((placed, lab))
         print(f"  {src:12s} kept {len(items) - n0}")
     return items, skipped
 

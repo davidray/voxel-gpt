@@ -64,6 +64,51 @@ def get_batch(seqs, batch_size, device, n_cond=0, label_dropout=0.0):
     return x.to(device), y.to(device)
 
 
+class PatchData:
+    """Cubes for the 32^3 patch model (patchgpt.py). Volumes stay as bytes
+    (24,000 cubes x 32,768 voxels is 0.8 GB; as int64 tokens it would be 6 GB)
+    and are cut into patches one batch at a time."""
+
+    def __init__(self, path, split, order, cond, bos, device):
+        from .patchgpt import sketch_order, sketches
+        data = np.load(path)
+        self.vols = torch.from_numpy(data[split])
+        self.size = self.vols.shape[1]
+        self.order, self.cond, self.bos, self.device = order, cond, bos, device
+        # Sketches once, up front, in reading order.
+        so = sketch_order(self.size)
+        self.sketch = torch.cat([sketches(c, VOCAB_SIZE).reshape(len(c), -1)[:, so]
+                                 for c in self.vols.split(512)])
+        self.labels = (torch.from_numpy(np.stack(
+            [encode(labels_from_meta(json.loads(m))) for m in data[f"meta_{split}"]]))
+            if cond else torch.zeros(len(self.vols), 0, dtype=torch.long))
+        self.n_cond = self.labels.shape[1]
+
+    def __len__(self):
+        return len(self.vols)
+
+    def batch(self, batch_size, label_dropout=0.0):
+        from .patchgpt import to_patches
+        ix = torch.randint(len(self.vols), (batch_size,))
+        lab = self.labels[ix].clone()
+        if self.n_cond and label_dropout:
+            drop = torch.rand(batch_size, self.n_cond) < label_dropout
+            lab = torch.where(drop, torch.as_tensor(ANY).expand_as(lab), lab)
+        prefix = torch.cat([torch.full((batch_size, 1), self.bos), lab, self.sketch[ix]], 1)
+        targets = prefix[:, 1:].clone()
+        targets[:, :self.n_cond] = -1  # labels are given, not predicted
+        vols = self.vols[ix].to(self.device)
+        return prefix.to(self.device), to_patches(vols, self.order), targets.to(self.device)
+
+
+def patch_loss(model, batch):
+    """Loss per voxel: everything the model had to come up with (sketch tokens
+    and voxels), summed, divided by the number of voxels. Same yardstick as the
+    16^3 runs."""
+    sk, vx, _, n_vox = model(*batch)
+    return (sk + vx) / n_vox
+
+
 def unigram_loss(seqs, n_cond=0):
     """The loss of a 'model' that knows only how common each block is and
     nothing about where blocks go. Our GPT has to beat this to have learned
@@ -77,8 +122,11 @@ def unigram_loss(seqs, n_cond=0):
 @torch.no_grad()
 def estimate_loss(model, seqs, batch_size, device, batches=10, n_cond=0):
     model.eval()
-    losses = [model(*get_batch(seqs, batch_size, device, n_cond))[1].item()
-              for _ in range(batches)]
+    if isinstance(seqs, PatchData):
+        losses = [patch_loss(model, seqs.batch(batch_size)).item() for _ in range(batches)]
+    else:
+        losses = [model(*get_batch(seqs, batch_size, device, n_cond))[1].item()
+                  for _ in range(batches)]
     model.train()
     return sum(losses) / len(losses)
 
@@ -123,6 +171,16 @@ def main():
                     help="draw a 4x4x4 sketch first, then the voxels (coarse.py)")
     ap.add_argument("--cond", action="store_true",
                     help="start each sequence with the building's labels (conditions.py)")
+    ap.add_argument("--patch", action="store_true",
+                    help="two-level model for 32^3: one token per 2x2x2 patch (patchgpt.py). "
+                         "Always draws a sketch first")
+    ap.add_argument("--checkpoint", action="store_true",
+                    help="patch model: recompute attention in the backward pass to save memory")
+    ap.add_argument("--init_from", default=None,
+                    help="patch model: start from this run's weights instead of random ones "
+                         "(same model size and data). Learning rate warms up again")
+    ap.add_argument("--local_layer", type=int, default=2)
+    ap.add_argument("--local_embd", type=int, default=128)
     ap.add_argument("--label_dropout", type=float, default=0.2)
     ap.add_argument("--steps", type=int, default=3000)
     ap.add_argument("--batch", type=int, default=16)
@@ -149,6 +207,8 @@ def main():
     vocab = MODEL_VOCAB + (N_COND_TOKENS if args.cond else 0)
     bos = vocab - 1
     n_cond = N_COND if args.cond else 0
+    if args.patch:
+        return train_patch(args, device, data, out, vocab, bos)
     train = load_sequences(data, "train", args.order, args.coarse, args.cond, bos)
     val = load_sequences(data, "val", args.order, args.coarse, args.cond, bos)
     seq_len = train.shape[1] - 1
@@ -209,6 +269,70 @@ def main():
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # guard against spikes
         opt.step()
 
+    print(f"\nDone. Loss curve: {out}/loss.png   Checkpoint: {out}/ckpt.pt")
+
+
+def train_patch(args, device, data, out, vocab, bos):
+    """Same loop as above, for the two-level patch model (patchgpt.py)."""
+    from .patchgpt import PatchConfig, PatchGPT
+
+    train = PatchData(data, "train", args.order, args.cond, bos, device)
+    val = PatchData(data, "val", args.order, args.cond, bos, device)
+    size = train.size
+    counts = torch.bincount(train.vols[::7].reshape(-1).long(), minlength=VOCAB_SIZE).float()
+    p = counts[counts > 0] / counts.sum()
+    baseline = float(-(p * p.log()).sum())
+    n_sketch = train.sketch.shape[1]
+    cfg = PatchConfig(vocab_size=vocab, n_blocks=VOCAB_SIZE, size=size,
+                      n_prefix=1 + train.n_cond + n_sketch, n_sketch=n_sketch,
+                      order=args.order, n_layer=args.n_layer, n_head=args.n_head,
+                      n_embd=args.n_embd, local_layer=args.local_layer,
+                      local_embd=args.local_embd, dropout=args.dropout,
+                      checkpoint=args.checkpoint)
+    model = PatchGPT(cfg).to(device)
+    if args.init_from:
+        # Keep training an earlier run. Only the weights carry over; the optimizer
+        # starts fresh, so the warmup protects them from big first steps.
+        prev = torch.load(os.path.join(args.init_from, "ckpt.pt"), map_location=device)
+        model.load_state_dict(prev["model"])
+        print(f"starting from {args.init_from} (step {prev['step']})")
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1)
+    n_patches = (size // 2) ** 3
+    print(f"device={device}  params={model.num_params():,}  order={args.order}  "
+          f"{size}^3 = {n_patches:,} patches of 2x2x2")
+    print(f"{len(train)} train cubes; global sequence {cfg.n_prefix + n_patches - 1:,} tokens")
+    print(f"one pass over the data is {len(train) / args.batch:.0f} steps")
+    print(f"loss of a random guess:          {math.log(VOCAB_SIZE):.3f}")
+    print(f"loss of block-frequency baseline: {baseline:.3f}\n")
+
+    rows, t0 = [], time.time()
+    for step in range(args.steps + 1):
+        if step % args.eval_every == 0 or step == args.steps:
+            tr = estimate_loss(model, train, args.batch, device)
+            va = estimate_loss(model, val, args.batch, device)
+            rows.append({"step": step, "train_loss": tr, "val_loss": va,
+                         "lr": lr_at(step, args.steps, args.lr, args.warmup),
+                         "seconds": round(time.time() - t0, 1)})
+            print(f"step {step:5d}  train {tr:.4f}  val {va:.4f}  "
+                  f"({time.time() - t0:.0f}s)", flush=True)
+            with open(os.path.join(out, "log.csv"), "w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=list(rows[0]))
+                w.writeheader()
+                w.writerows(rows)
+            plot(rows, baseline, os.path.join(out, "loss.png"))
+            torch.save({"model": model.state_dict(), "cfg": cfg.__dict__, "patch": True,
+                        "order": args.order, "size": size, "step": step, "coarse": True,
+                        "data": data, "cond": args.cond},
+                       os.path.join(out, "ckpt.pt"))
+        if step == args.steps:
+            break
+        for g in opt.param_groups:
+            g["lr"] = lr_at(step, args.steps, args.lr, args.warmup)
+        loss = patch_loss(model, train.batch(args.batch, args.label_dropout))
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
     print(f"\nDone. Loss curve: {out}/loss.png   Checkpoint: {out}/ckpt.pt")
 
 

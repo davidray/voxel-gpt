@@ -95,6 +95,7 @@ Give each run its own `--name` so they don't overwrite each other.
 | `voxelgpt/craftassist.py` | Downloads and safely loads the CraftAssist houses |
 | `voxelgpt/castlegen.py` | Generates labeled medieval buildings, with damage |
 | `voxelgpt/conditions.py` | Milestone 3: turns labels into prompt tokens |
+| `voxelgpt/patchgpt.py` | 32³ buildings: a two-level GPT that reads 2×2×2 patches |
 
 ## Milestone 2: buildings
 
@@ -166,6 +167,56 @@ shows each real village building 3 times (`--repeat_vanilla`).
 `sample.py` prints an "obedience" table: for each request, the average block
 count, rubble, estimated floors and how often the roof is flat. If the labels
 work, those numbers move with what you asked for.
+
+## 32³ buildings: room for real towers
+
+16³ capped towers at about 4 short floors. A 32³ cube fits 8-floor towers,
+3-floor houses and 28-block town walls, and it's the scale dioramas need.
+
+```bash
+# 1. Same three sources, bigger cube: ~5,000 buildings (~1 min)
+python -m voxelgpt.buildings --size 32 --procedural 3000 --out data/v3
+
+# 2. Train the two-level model (about 2 s/step on an M5 Pro with these settings)
+python -m voxelgpt.train --patch --cond --checkpoint --data data/v3/buildings_32.npz \
+    --order columns --steps 4000 --batch 8 --eval_every 250 --name buildings32
+
+# 3. Ask for something tall
+python -m voxelgpt.sample runs/buildings32 --ask "type=tower style=stone floors=7" --n 4 --temperature 0.8
+```
+
+What changed, and why (details in `patchgpt.py`):
+
+* **Bigger buildings, same block size.** `castlegen.py` makes bigger footprints
+  and more storeys when `--size 32`. A door is still 2 blocks high; the cube
+  just holds more. Floors now go up to 8.
+* **Patches.** One token per voxel would be 32,768 tokens, and attention cost
+  grows with the square of that: 64x the 16³ model. So a big "global" model
+  reads one token per 2×2×2 patch (4,096 of them, like before), and a tiny
+  "local" model writes the 8 blocks inside each patch. Every voxel is still
+  predicted, so the loss means the same thing. (This is the MEGABYTE design.)
+* **x, y, z positions.** Each patch gets an x, a y and a z vector instead of
+  one learned vector per position, so "height 10" means the same everywhere.
+* **The sketch is wired in.** The 16³ model sometimes drew a good sketch, then
+  began placing blocks late and never caught up, leaving an empty cube. Now
+  every patch is handed the sketch tile it sits in. Builds so sparse that
+  their sketch is all air are also dropped from the data.
+* **Memory.** Attention keeps a 4,600 × 4,600 table per head per cube. At batch
+  16 that's more than the Mac's 48 GB, so this run uses batch 8 and
+  `--checkpoint` (activation checkpointing: forget those tables after the
+  forward pass and recompute them during backward, ~35% slower, half the memory).
+
+`sample.py` now also prints how many samples came out empty, and redraws
+samples whose blocks fill less than 80% of their own sketch (`--min_agree`,
+`--retries`). That's a sampling-time guard, not a cure: the first 32³ model
+often draws only part of the building along x (the slowest reading axis), even
+with the sketch wired in. With the guard, about 1 in 16 still comes out empty.
+
+Training longer fixed most of that. Continuing the same run for 8,000 more steps
+(`--init_from runs/buildings32 --steps 8000 --lr 5e-4`, ~4.4 h) lowered val loss from
+0.015 to 0.010, and without the guard only 1 of 16 towers came out empty (it was 4).
+The towers are complete and square, with battlements, and `floors` now sets their
+height: 14-21 blocks for floors 1-2, 26-31 for floors 7-8.
 
 ## Where the data comes from
 

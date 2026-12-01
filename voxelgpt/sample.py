@@ -162,12 +162,22 @@ def main():
                     help='label model only: what to build, e.g. "type=tower style=stone damage=3"')
     ap.add_argument("--sweep", default=None, choices=list(ATTRS),
                     help="label model only: try every value of one attribute, --n samples each")
+    ap.add_argument("--min_agree", type=float, default=0.8,
+                    help="patch model: share of the sketch's solid tiles the blocks must fill")
+    ap.add_argument("--retries", type=int, default=3,
+                    help="patch model: redraw samples whose blocks ignore their sketch")
+    ap.add_argument("--chunk", type=int, default=16,
+                    help="patch model: how many to draw at once")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
     device = args.device or pick_device()
     ckpt = torch.load(os.path.join(args.run, "ckpt.pt"), map_location=device)
-    model = GPT(GPTConfig(**ckpt["cfg"])).to(device).eval()
+    if ckpt.get("patch"):
+        from .patchgpt import PatchConfig, PatchGPT
+        model = PatchGPT(PatchConfig(**ckpt["cfg"])).to(device).eval()
+    else:
+        model = GPT(GPTConfig(**ckpt["cfg"])).to(device).eval()
     # The start token is the last id in the model's vocabulary. Read it from the
     # checkpoint: Milestone 1 models had 12 blocks (start = 12), newer ones have 32.
     bos = ckpt["cfg"]["vocab_size"] - 1
@@ -192,9 +202,35 @@ def main():
     n_cond = N_COND if cond else 0
     start = torch.tensor(prompts, dtype=torch.long, device=device)
     seqs = []
-    for chunk in start.split(8):  # 8 at a time keeps memory small
-        seqs.append(model.generate(chunk, 1 + n_cond + n_sketch + size ** 3,
-                                   args.temperature, args.top_k).cpu())
+    if ckpt.get("patch"):
+        # Two-level model: it returns the sketch and the patches separately.
+        from .patchgpt import from_patches
+        n_sketch = model.cfg.n_sketch
+        from .patchgpt import sketch_agreement
+        retried = 0
+        for i, chunk in enumerate(start.split(args.chunk)):
+            sk, patches = model.generate(chunk, args.temperature, args.top_k)
+            vol = from_patches(patches, size, order)
+            # Guard against "drew a building, then left it out": if the blocks
+            # follow less than --min_agree of the sketch, draw the blocks again for
+            # the same sketch (up to --retries times). Real buildings always
+            # match their sketch, so this only throws away broken samples.
+            for _ in range(args.retries):
+                bad = sketch_agreement(sk, vol, VOCAB_SIZE) < args.min_agree
+                if not bad.any():
+                    break
+                retried += int(bad.sum())
+                _, again = model.generate(chunk[bad], args.temperature, args.top_k, sketch=sk[bad])
+                vol[bad] = from_patches(again, size, order)
+            # Store volumes "flattened" in rows order so the code below can stay shared.
+            seqs.append(torch.cat([chunk.cpu(), sk.cpu(), vol.reshape(len(chunk), -1).cpu()], 1))
+            print(f"  {min((i + 1) * args.chunk, len(start))}/{len(start)} done", flush=True)
+        order = "rows"
+        print(f"  redrew {retried} sample(s) that ignored their sketch")
+    else:
+        for chunk in start.split(8):  # 8 at a time keeps memory small
+            seqs.append(model.generate(chunk, 1 + n_cond + n_sketch + size ** 3,
+                                       args.temperature, args.top_k).cpu())
     seqs = torch.cat(seqs).numpy()
     labels = seqs[:, 1:1 + n_cond]
     seqs = seqs[:, 1 + n_cond:]  # drop BOS and labels
@@ -234,6 +270,8 @@ def main():
     rs, rr = report(vols), report(real)
     for k in rs:
         print(f"{k:14s} {rs[k]:8.2%} {rr[k]:8.2%}")
+    n_empty = int(((vols != ID["air"]).reshape(len(vols), -1).sum(1) < 20).sum())
+    print(f"{'empty (<20)':14s} {n_empty:5d} of {len(vols)}")
     if cond:
         obedience_report(vols, labels)
 
