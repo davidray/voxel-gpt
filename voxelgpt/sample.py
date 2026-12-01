@@ -103,19 +103,24 @@ def obedience_report(vols, labels):
     """Did the model build what we asked for? We can't check everything, but we
     can measure a few things per request and see if they move the right way:
     blocks (a ruin should have fewer), rubble (gravel, only in damaged builds),
-    estimated floors, and how often the roof comes out flat."""
+    estimated floors, how often the roof comes out flat, and "floating": the
+    share of blocks hanging in mid-air, our number for "messy"."""
     from .buildings import estimate_labels, trim
+    from .castlegen import _supported
     groups = {}
     for v, l in zip(vols, labels):
         groups.setdefault(describe(l), []).append(v)
-    print(f"\n{'asked for':40s} {'blocks':>7s} {'rubble':>7s} {'floors':>7s} {'flat roof':>9s}")
+    print(f"\n{'asked for':40s} {'blocks':>7s} {'rubble':>7s} {'floors':>7s} {'flat roof':>9s}"
+          f" {'floating':>8s}")
     for ask, vs in groups.items():
         est = [estimate_labels(t) for t in (trim(v) for v in vs) if t is not None]
         blocks = np.mean([(v != ID["air"]).sum() for v in vs])
         rubble = np.mean([(v == ID["gravel"]).sum() for v in vs])
         floors = np.mean([e["floors_est"] for e in est]) if est else 0
         flat = np.mean([e["roof_shape"] == "flat" for e in est]) if est else 0
-        print(f"{ask[:40]:40s} {blocks:7.0f} {rubble:7.1f} {floors:7.1f} {flat:9.0%}")
+        solids = [~np.isin(v, [ID["air"], ID["water"]]) for v in vs]
+        floating = sum((s & ~_supported(s)).sum() for s in solids) / max(1, sum(s.sum() for s in solids))
+        print(f"{ask[:40]:40s} {blocks:7.0f} {rubble:7.1f} {floors:7.1f} {flat:9.0%} {floating:8.1%}")
 
 
 def write_datapack(vols, folder):
