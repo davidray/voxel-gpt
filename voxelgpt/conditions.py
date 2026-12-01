@@ -30,7 +30,10 @@ from .blocks import VOCAB_SIZE
 ATTRS = {
     "type": ["cottage", "house", "tower", "wall", "temple", "library", "workshop", "stable"],
     "style": ["timber", "stone", "brick", "sandstone", "player",
-              "plains", "taiga", "snowy", "desert", "savanna", "outpost", "trail_ruins"],
+              "plains", "taiga", "snowy", "desert", "savanna", "outpost", "trail_ruins",
+              # "player" split by what the house is mostly made of (buildings.py)
+              "player_wood", "player_stone", "player_brick", "player_sand",
+              "player_color", "player_mixed"],
     "floors": ["1", "2", "3", "4", "5", "6", "7", "8"],
     "roof": ["gable", "hip", "flat", "pitched"],
     "damage": ["0", "1", "2", "3"],
@@ -39,9 +42,12 @@ SLOTS = list(ATTRS)
 N_COND = len(SLOTS)
 
 # Token ids: for each slot, "any" first, then its values. Floors 5-8 arrived
-# with the 32^3 buildings; their ids go at the very end so that the ids of
-# everything else (and so older checkpoints) stay the same.
-LATE = {("floors", v) for v in ["5", "6", "7", "8"]}
+# with the 32^3 buildings, the player sub-styles after that; their ids go at
+# the very end (in that order) so that the ids of everything else (and so older
+# checkpoints) stay the same. Text LLMs add new special tokens the same way.
+PLAYER_SUBSTYLES = ["player_wood", "player_stone", "player_brick", "player_sand",
+                    "player_color", "player_mixed"]
+LATE = [("floors", v) for v in ["5", "6", "7", "8"]] + [("style", v) for v in PLAYER_SUBSTYLES]
 TOKENS = {}
 _next = VOCAB_SIZE
 for _slot in SLOTS:
@@ -49,12 +55,17 @@ for _slot in SLOTS:
         if (_slot, _v) not in LATE:
             TOKENS[(_slot, _v)] = _next
             _next += 1
-for _sv in sorted(LATE):
+for _sv in LATE:
     TOKENS[_sv] = _next
     _next += 1
 N_COND_TOKENS = len(TOKENS)
 NAMES = {i: f"{s}:{v}" for (s, v), i in TOKENS.items()}
 ANY = np.array([TOKENS[(s, "any")] for s in SLOTS])
+
+# Every sub-style also stands for its parent: during training a player_wood
+# house is sometimes labelled just "player" (see train.py), so asking for
+# "player" still works and means "any kind of player build".
+PARENT = {TOKENS[("style", v)]: TOKENS[("style", "player")] for v in PLAYER_SUBSTYLES}
 
 
 def labels_from_meta(meta):

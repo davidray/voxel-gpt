@@ -152,7 +152,37 @@ def keep_main_piece(vol):
     return out, 1 - best.sum() / total
 
 
-def gather(sources, size, n_procedural, seed, jar=None, extra_styles=False, clean=True):
+# Material families for splitting "player" builds. Doors, lights, furniture and
+# other details don't say what a house is built from, so they don't vote.
+# Glass and ground blocks don't vote either, but they do count toward the
+# total, so a mostly-glass or mostly-dirt build ends up "player_mixed".
+FAMILIES = {
+    "player_wood": ["planks", "log", "wood_stairs", "wood_slab"],
+    "player_stone": ["stone", "cobblestone", "stone_bricks", "stone_stairs", "stone_slab",
+                     "gravel", "bedrock", "coal_ore", "iron_ore"],
+    "player_brick": ["bricks"],
+    "player_sand": ["sandstone", "sand"],
+    "player_color": ["wool", "other", "snow"],   # wool, concrete, terracotta, quartz...
+}
+
+
+def player_substyle(vol, majority=0.5):
+    """Which sub-style is this player build? The material family that makes up
+    at least half of its structural blocks, else "player_mixed".
+
+    Why: 1,800 houses under one "player" label range from log cabins to white
+    concrete villas. Asked for "player", the model has to draw something that
+    fits all of them at once, which comes out as a blurry average. Splitting
+    the label gives each group its own, much narrower, target."""
+    counts = np.bincount(vol.ravel(), minlength=len(BLOCKS))
+    votes = {k: counts[[ID[b] for b in v]].sum() for k, v in FAMILIES.items()}
+    total = sum(votes.values()) + counts[[ID["dirt"], ID["grass"], ID["leaves"], ID["glass"]]].sum()
+    best = max(votes, key=votes.get)
+    return best if total and votes[best] >= majority * total else "player_mixed"
+
+
+def gather(sources, size, n_procedural, seed, jar=None, extra_styles=False, clean=True,
+           split_player=False):
     rng = np.random.default_rng(seed)
     items, skipped = [], collections.Counter()
     for src in sources:
@@ -204,6 +234,8 @@ def gather(sources, size, n_procedural, seed, jar=None, extra_styles=False, clea
                 continue
             lab = dict(lab)
             lab.update(estimate_labels(t))
+            if split_player and lab.get("style") == "player":
+                lab["style"], lab["style_parent"] = player_substyle(t), "player"
             items.append((placed, lab))
         print(f"  {src:12s} kept {len(items) - n0}")
     return items, skipped
@@ -223,6 +255,9 @@ def main():
     ap.add_argument("--extra_styles", action="store_true",
                     help="add generated look-alikes of the outpost and trail_ruins styles "
                          "(the game has 1 and ~30 real ones)")
+    ap.add_argument("--split_player", action="store_true",
+                    help="label player builds by main material (player_wood, player_stone...) "
+                         "instead of one 'player' style")
     ap.add_argument("--keep_debris", action="store_true",
                     help="don't remove stray pieces from real builds (datasets v1-v3)")
     ap.add_argument("--jar", default=None, help="Minecraft jar (found automatically)")
@@ -234,7 +269,8 @@ def main():
 
     print("Gathering buildings...")
     items, skipped = gather(args.sources.split(","), args.size, args.procedural,
-                            args.seed, args.jar, args.extra_styles, not args.keep_debris)
+                            args.seed, args.jar, args.extra_styles, not args.keep_debris,
+                            args.split_player)
 
     # Exact duplicates (the same build uploaded twice) would leak across the split.
     seen, uniq = set(), []

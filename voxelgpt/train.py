@@ -22,7 +22,7 @@ import torch
 from .blocks import VOCAB_SIZE
 from .common import BOS, MODEL_VOCAB, pick_device
 from .coarse import sketch_tokens
-from .conditions import ANY, N_COND, N_COND_TOKENS, encode, labels_from_meta
+from .conditions import ANY, N_COND, N_COND_TOKENS, PARENT, encode, labels_from_meta
 from .model import GPT, GPTConfig
 from .ordering import ORDERS, flatten
 
@@ -87,18 +87,48 @@ class PatchData:
     def __len__(self):
         return len(self.vols)
 
-    def batch(self, batch_size, label_dropout=0.0):
+    def batch(self, batch_size, label_dropout=0.0, parent_swap=0.25):
         from .patchgpt import to_patches
         ix = torch.randint(len(self.vols), (batch_size,))
         lab = self.labels[ix].clone()
         if self.n_cond and label_dropout:
             drop = torch.rand(batch_size, self.n_cond) < label_dropout
             lab = torch.where(drop, torch.as_tensor(ANY).expand_as(lab), lab)
+        if self.n_cond and parent_swap:
+            # A player_wood house is also a "player" house: sometimes say just that.
+            swap = torch.rand(lab.shape) < parent_swap
+            lab = torch.where(swap, PARENT_LUT[lab], lab)
         prefix = torch.cat([torch.full((batch_size, 1), self.bos), lab, self.sketch[ix]], 1)
         targets = prefix[:, 1:].clone()
         targets[:, :self.n_cond] = -1  # labels are given, not predicted
         vols = self.vols[ix].to(self.device)
         return prefix.to(self.device), to_patches(vols, self.order), targets.to(self.device)
+
+
+PARENT_LUT = torch.arange(256)
+for _child, _parent in PARENT.items():
+    PARENT_LUT[_child] = _parent
+
+
+def grow_vocab(old_state, model, old_bos, new_bos):
+    """Load an older checkpoint whose label vocabulary was smaller.
+
+    New label tokens are new rows in the token embedding (and the output head).
+    Copy every old row to the same id; move the old BOS row to the new BOS id
+    (BOS is always the last id); start each new sub-style row as a copy of its
+    parent "player" row, so the model begins by treating player_wood exactly
+    like player and then learns the difference. Same trick as adding tokens to
+    a pretrained text LLM."""
+    new_state = model.state_dict()
+    for key in ("tok_emb.weight", "head.weight"):
+        old, new = old_state[key], new_state[key].clone()
+        new[:old_bos] = old[:old_bos]
+        new[new_bos] = old[old_bos]
+        for child, parent in PARENT.items():
+            if old_bos <= child < new_bos:
+                new[child] = old[parent]
+        old_state[key] = new
+    return old_state
 
 
 def patch_loss(model, batch):
@@ -123,7 +153,7 @@ def unigram_loss(seqs, n_cond=0):
 def estimate_loss(model, seqs, batch_size, device, batches=10, n_cond=0):
     model.eval()
     if isinstance(seqs, PatchData):
-        losses = [patch_loss(model, seqs.batch(batch_size)).item() for _ in range(batches)]
+        losses = [patch_loss(model, seqs.batch(batch_size, parent_swap=0.0)).item() for _ in range(batches)]
     else:
         losses = [model(*get_batch(seqs, batch_size, device, n_cond))[1].item()
                   for _ in range(batches)]
@@ -294,6 +324,10 @@ def train_patch(args, device, data, out, vocab, bos):
         # Keep training an earlier run. Only the weights carry over; the optimizer
         # starts fresh, so the warmup protects them from big first steps.
         prev = torch.load(os.path.join(args.init_from, "ckpt.pt"), map_location=device)
+        old_vocab = prev["cfg"]["vocab_size"]
+        if old_vocab != vocab:
+            print(f"label vocabulary grows {old_vocab} -> {vocab} tokens")
+            prev["model"] = grow_vocab(prev["model"], model, old_vocab - 1, bos)
         model.load_state_dict(prev["model"])
         print(f"starting from {args.init_from} (step {prev['step']})")
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1)
