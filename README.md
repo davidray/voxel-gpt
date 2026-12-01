@@ -218,6 +218,46 @@ Training longer fixed most of that. Continuing the same run for 8,000 more steps
 The towers are complete and square, with battlements, and `floors` now sets their
 height: 14-21 blocks for floors 1-2, 26-31 for floors 7-8.
 
+### Cleaning up the real-build styles
+
+After the longer run, the styles that come only from real builds (`player`,
+`outpost`, `trail_ruins`) still came out messy while the generated styles were
+clean. Looking at the training examples for each label (not at the model)
+turned up three separate data problems:
+
+| style | what the data looked like | fix |
+|---|---|---|
+| `trail_ruins` | The game stores these pieces **buried**: about half of every piece is the gravel it lies under. So each "building" was a solid lump of gravel and brick, and the model learned to draw a red cube. All 30 were also labelled `workshop`, damage 3. | `vanilla.py` strips the burial gravel/sand, leaving the walls; type becomes "any". |
+| `outpost` | The game has exactly **one** pillager watchtower (plus an overgrown copy): 48 of 39,616 training cubes, always a tower. A label can't be learned from one example, and an "outpost house" was never seen. | `castlegen.py --extra_styles` adds generated look-alikes of both rare styles (~275 outposts, ~250 trail ruins), the same trick that fixed the village styles in v2. |
+| `player` | Not rare (1,864 houses), but 1 in 4 carries stray blocks: a wool block in mid-air, a torch on the ground, a test platform. One label covers them all, so "player" came to mean "scatter blocks around". | `buildings.py` keeps each real build's biggest connected piece (659 houses cleaned) and drops builds that are mostly scattered pieces (28). `--keep_debris` turns this off. |
+
+```bash
+python -m voxelgpt.buildings --size 32 --procedural 3000 --extra_styles --out data/v4
+python -m voxelgpt.train --patch --cond --checkpoint --data data/v4/buildings_32.npz \
+    --order columns --steps 4000 --batch 8 --lr 5e-4 --eval_every 250 \
+    --init_from runs/buildings32_long --name buildings32_styles
+```
+
+`sample.py` now prints a **floating** column: the share of blocks not connected
+to the ground, our number for "messy". Same prompts and seeds, before and after
+(`--ask "type=house damage=0" --sweep style --n 4 --temperature 0.8`):
+
+| asked for | floating before | floating after |
+|---|---|---|
+| house, player | 52.9% | 8.3% |
+| house, outpost | 7.9% | 0.5% |
+| house, trail_ruins | 0.0% (but a solid lump) | 0.0% (walls with terracotta bands) |
+| generated styles | 0-0.6% | 0-1.1% |
+
+Nothing else broke: stone-tower rubble for damage 0-3 is 0/1.5/3.2/34 (was
+0/1.8/3.2/28.8), and towers asked for 1-2 floors are 14-18 tall vs 23-27 for 7-8.
+
+Caveats: `outpost` and `trail_ruins` now mostly look like *our generator's*
+version of them, because that's where most of their examples come from.
+`player` floats far less but is still the weakest style: one label covers
+1,800 very different houses, so the model draws a blurry average of them. A
+next step would be to split it into sub-styles (for example by main material).
+
 ## Where the data comes from
 
 For now the terrain comes from our own generator (`terrain.py`), which follows
