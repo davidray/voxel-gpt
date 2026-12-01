@@ -212,6 +212,12 @@ samples whose blocks fill less than 80% of their own sketch (`--min_agree`,
 often draws only part of the building along x (the slowest reading axis), even
 with the sketch wired in. With the guard, about 1 in 16 still comes out empty.
 
+Training longer fixed most of that. Continuing the same run for 8,000 more steps
+(`--init_from runs/buildings32 --steps 8000 --lr 5e-4`, ~4.4 h) lowered val loss from
+0.015 to 0.010, and without the guard only 1 of 16 towers came out empty (it was 4).
+The towers are complete and square, with battlements, and `floors` now sets their
+height: 14-21 blocks for floors 1-2, 26-31 for floors 7-8.
+
 ## Where the data comes from
 
 For now the terrain comes from our own generator (`terrain.py`), which follows
