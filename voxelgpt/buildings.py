@@ -105,23 +105,51 @@ def estimate_labels(vol):
             "dims": [int(sx), int(sy), int(sz)]}
 
 
-def drop_floating(vol):
-    """Remove blocks that don't connect to the ground through other blocks.
+def _grow(solid, reach):
+    """Flood-fill from `reach` through solid blocks that touch by a face or an
+    edge (a stair roof climbs diagonally, so edges must count)."""
+    p = np.pad(solid, 1)
+    while True:
+        r = np.pad(reach, 1)
+        grown = np.zeros_like(r)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    if abs(dx) + abs(dy) + abs(dz) in (1, 2):
+                        grown |= np.roll(r, (dx, dy, dz), axis=(0, 1, 2))
+        grown = (grown & p)[1:-1, 1:-1, 1:-1] | reach
+        if (grown == reach).all():
+            return reach
+        reach = grown
+
+
+def keep_main_piece(vol):
+    """Keep only the biggest connected piece of a build; drop everything else.
 
     Player builds often carry debris: a stray wool block hanging in the air, a
-    torch left behind, a half-finished floating platform. About 1 in 4
-    CraftAssist houses has some, 1 in 10 has more than 5% of its blocks
-    floating. One label ("player") covers all of them, so the model learns
-    "player style = scatter some random blocks in the air". Real buildings stand
-    on the ground, so we cut what doesn't. Returns (cleaned volume, share removed)."""
-    from .castlegen import _supported
+    torch left on the ground, a test platform off to the side. About 1 in 4
+    CraftAssist houses has some. One label ("player") covers all of them, so
+    the model learns "player style = scatter random blocks around". A building
+    is one connected thing, so we keep the biggest piece. (Asking "is it
+    connected to the ground?" instead would throw away whole houses that sit
+    one block above a stray torch.) Returns (cleaned volume, share removed)."""
     solid = ~np.isin(vol, [ID["air"], ID["water"]])
-    if not solid.any():
+    total = solid.sum()
+    if not total:
         return vol, 0.0
-    floating = solid & ~_supported(solid)
+    left, best = solid.copy(), None
+    while left.any():
+        seed = np.zeros_like(left)
+        seed[np.unravel_index(np.argmax(left), left.shape)] = True
+        piece = _grow(left, seed)
+        if best is None or piece.sum() > best.sum():
+            best = piece
+        if best.sum() * 2 > total:   # can't be beaten any more
+            break
+        left &= ~piece
     out = vol.copy()
-    out[floating] = ID["air"]
-    return out, floating.sum() / solid.sum()
+    out[solid & ~best] = ID["air"]
+    return out, 1 - best.sum() / total
 
 
 def gather(sources, size, n_procedural, seed, jar=None, extra_styles=False, clean=True):
@@ -145,9 +173,9 @@ def gather(sources, size, n_procedural, seed, jar=None, extra_styles=False, clea
         for vol, lab in it:
             t = trim(vol)
             if t is not None and clean and src != "procedural":
-                t, gone = drop_floating(t)
-                if gone > 0.25:   # mostly floating: not a building standing on the ground
-                    skipped[f"{src}: mostly floating"] += 1
+                t, gone = keep_main_piece(t)
+                if gone > 0.25:   # a pile of pieces, not one building
+                    skipped[f"{src}: scattered pieces"] += 1
                     continue
                 if gone > 0:
                     skipped[f"{src}: cleaned (kept, debris removed)"] += 1
@@ -196,7 +224,7 @@ def main():
                     help="add generated look-alikes of the outpost and trail_ruins styles "
                          "(the game has 1 and ~30 real ones)")
     ap.add_argument("--keep_debris", action="store_true",
-                    help="don't remove floating blocks from real builds (datasets v1-v3)")
+                    help="don't remove stray pieces from real builds (datasets v1-v3)")
     ap.add_argument("--jar", default=None, help="Minecraft jar (found automatically)")
     ap.add_argument("--val_frac", type=float, default=0.08)
     ap.add_argument("--no_augment", action="store_true")
