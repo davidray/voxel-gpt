@@ -258,6 +258,42 @@ version of them, because that's where most of their examples come from.
 1,800 very different houses, so the model draws a blurry average of them. A
 next step would be to split it into sub-styles (for example by main material).
 
+### Splitting the player style
+
+`buildings.py --split_player` labels each CraftAssist house by the material
+family that makes up at least half of its walls and roof: `player_wood` (704),
+`player_stone` (388), `player_color` (wool, concrete, terracotta: 214),
+`player_sand` (66), `player_brick` (38), else `player_mixed` (437). Plain
+`player` still works: in training a sub-style is swapped for `player` a quarter
+of the time, so `player` means "any player build".
+
+New labels mean new tokens. `train.py --init_from` grows the old model's token
+table: every old row keeps its id, BOS moves to the new last id, and each new
+sub-style row starts as a copy of `player`, then learns how it differs (the
+same way new tokens are added to a pretrained text LLM). Older checkpoints
+still sample as before; asking them for a label they predate gives a clear error.
+
+```bash
+python -m voxelgpt.buildings --size 32 --procedural 3000 --extra_styles --split_player --out data/v5
+python -m voxelgpt.train --patch --cond --checkpoint --data data/v5/buildings_32.npz \
+    --order columns --steps 4000 --batch 8 --lr 5e-4 --eval_every 250 \
+    --init_from runs/buildings32_styles --name buildings32_player
+```
+
+Result (4,000 steps, val 0.0096; same buildings as v4, only the labels changed):
+**the material label works, the shapes don't improve.** Each sub-style comes out
+in its own material (brown wood, grey stone, white concrete, tan sandstone, red
+brick), so you can now choose what a player-style house is made of. But the
+shapes are still boxy and lumpy, and the floating share went up for some
+sub-styles (wood 39%, sand 51%, brick 58%, on 4 samples each, so noisy). The
+rarest groups (66 sandstone and 38 brick houses) are the worst.
+
+Lesson: the blur in "player" was mostly about *shape*, not material. Material
+is easy to separate with a label; 1,800 hand-built house shapes, each one
+different, are a lot to learn for a 1.3M-parameter model. Ideas from here: a
+bigger model, more real player builds, or labelling shape features (roof type,
+footprint) instead of material.
+
 ## Where the data comes from
 
 For now the terrain comes from our own generator (`terrain.py`), which follows

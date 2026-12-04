@@ -200,8 +200,13 @@ def main():
     asks = [parse(args.ask)] if cond else [{}]
     if args.sweep:
         asks = [dict(asks[0], **{args.sweep: v}) for v in ATTRS[args.sweep]]
+    if args.sweep:   # skip values this (older) model has no token for
+        asks = [a for a in asks if (encode(a) < bos).all()]
     prompts = []
     for a in asks:
+        if cond and (encode(a) >= bos).any():
+            raise SystemExit(f"This model is older than one of the labels in {a}; "
+                             "retrain or --init_from it to use them.")
         p = [bos] + (list(encode(a)) if cond else [])
         prompts += [p] * args.n
     n_cond = N_COND if cond else 0
